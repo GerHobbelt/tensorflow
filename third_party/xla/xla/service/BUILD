@@ -3922,13 +3922,10 @@ xla_cc_test(
         "//xla/hlo/ir:hlo",
         "//xla/hlo/testlib:filecheck",
         "//xla/hlo/testlib:hlo_hardware_independent_test_base",
-        "//xla/hlo/testlib:test_helpers",
         "//xla/tests:literal_test_util",
         "//xla/tests:test_utils",
         "//xla/tests:xla_internal_test_main",
         "//xla/tsl/lib/core:status_test_util",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/strings:string_view",
         "@com_google_googletest//:gtest",
     ],
 )
@@ -4459,7 +4456,6 @@ xla_cc_test(
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
     ],
 )
@@ -5443,6 +5439,7 @@ xla_test(
         ":pattern_matcher",
         ":topk_rewriter",
         "//xla:literal_util",
+        "//xla:xla_data_proto_cc",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/testlib:pattern_matcher_gmock",
         "//xla/hlo/transforms/simplifiers:hlo_dce",
@@ -6043,6 +6040,18 @@ xla_aot_compile_gpu(
     ]),
 )
 
+xla_aot_compile_gpu(
+    name = "xla_aot_compile_test_gpu_executable_fmha_deviceless_cudnn",
+    gpu_targets = [
+        "h100",
+        "h100_mig",
+        "b200",
+        "b200_mig",
+    ],
+    module = "xla_aot_compile_test_fmha.hlo",
+    xla_flags = "--xla_gpu_cudnn_deviceless_compilation_mode=CUDNN_DEVICELESS_COMPILATION_AUTO",
+)
+
 xla_aot_compile_gpu_runtime_autotuning(
     name = "xla_aot_compile_test_gpu_executable_convolution_runtime_autotuning",
     gpu_target_config = "//xla/backends/gpu/target_config:specs/h100_sxm.txtpb",
@@ -6073,6 +6082,7 @@ xla_cc_test(
         "//xla/service/cpu:cpu_aot_compilation_result",
         "//xla/service/cpu:cpu_aot_loader",
         "//xla/service/cpu:cpu_compiler",
+        "//xla/service/cpu:executable_proto_cc",
         "//xla/tsl/platform:env",
         "//xla/tsl/platform:test",
         "@com_google_absl//absl/base:log_severity",
@@ -6126,6 +6136,7 @@ xla_test(
         ":xla_aot_compile_test_gpu_executable_convolution",
         ":xla_aot_compile_test_gpu_executable_convolution_deviceless_cudnn",
         ":xla_aot_compile_test_gpu_executable_convolution_legacy_cache",
+        ":xla_aot_compile_test_gpu_executable_fmha_deviceless_cudnn",
         ":xla_aot_compile_test_gpu_executable_hlo",
         ":xla_aot_compile_test_gpu_executable_hlo_legacy_cache",
         ":xla_aot_compile_test_gpu_executable_legacy_cache",
@@ -6140,11 +6151,12 @@ xla_test(
         ":hlo_runner_pjrt",
         "//xla:literal",
         "//xla:literal_util",
+        "//xla:types",
         "//xla/backends/gpu/tests:hlo_pjrt_gpu_test_base",
         "//xla/stream_executor/cuda:cudnn_plugin",
         "//xla/tsl/platform:env",
         "//xla/tsl/platform:test",
-        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/base",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",
@@ -6769,6 +6781,7 @@ xla_cc_test(
         ":computation_layout",
         ":cpu_plugin",
         ":hlo_cse",
+        ":hlo_module_config",
         ":hlo_proto_cc",
         ":hlo_verifier",
         ":xla_transform",
