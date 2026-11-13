@@ -26,6 +26,7 @@ limitations under the License.
 #include <gtest/gtest.h>
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "absl/strings/string_view.h"
 #include "xla/comparison_util.h"
 #include "xla/frontend_attributes.h"
@@ -490,13 +491,44 @@ TEST_F(HloInstructionTest, SetFrontendAttributes) {
   EXPECT_EQ(instr.get_frontend_attribute("key2").value(), "value2");
 }
 
+TEST_F(HloInstructionTest, HasFrontendAttribute) {
+  HloConstantInstruction instr(ShapeUtil::MakeShape(U32, {3, 2}));
+  EXPECT_FALSE(instr.has_frontend_attribute("key1"));
+  EXPECT_FALSE(instr.has_any_frontend_attribute({"key1", "key2"}));
+  EXPECT_FALSE(instr.has_any_frontend_attribute({}));
+
+  instr.set_frontend_attribute("key1", "value1");
+  EXPECT_TRUE(instr.has_frontend_attribute("key1"));
+  EXPECT_FALSE(instr.has_frontend_attribute("key2"));
+
+  EXPECT_TRUE(instr.has_any_frontend_attribute({"key1", "key2"}));
+  EXPECT_TRUE(instr.has_any_frontend_attribute({"key2", "key1"}));
+  EXPECT_FALSE(instr.has_any_frontend_attribute({"key2", "key3"}));
+  EXPECT_FALSE(instr.has_any_frontend_attribute({}));
+}
+
+TEST_F(HloInstructionTest, EraseFrontendAttribute) {
+  HloConstantInstruction instr(ShapeUtil::MakeShape(U32, {3, 2}));
+  EXPECT_FALSE(instr.erase_frontend_attribute("key1"));
+  EXPECT_FALSE(instr.has_frontend_attributes());
+
+  instr.set_frontend_attribute("key1", "value1");
+  instr.set_frontend_attribute("key2", "value2");
+  EXPECT_TRUE(instr.erase_frontend_attribute("key1"));
+  EXPECT_FALSE(instr.erase_frontend_attribute("key1"));
+  EXPECT_FALSE(instr.has_frontend_attribute("key1"));
+  EXPECT_EQ(instr.get_frontend_attribute("key2").value(), "value2");
+}
+
 TEST_F(HloInstructionTest, AddFrontendAttributes) {
   HloConstantInstruction instr(ShapeUtil::MakeShape(U32, {3, 2}));
   instr.add_frontend_attribute("key1", "value1");
   FrontendAttributes attributes;
   attributes.mutable_map()->insert({"key1", "value2"});
   attributes.mutable_map()->insert({"key2", "value2"});
-  instr.add_frontend_attributes(attributes);
+  EXPECT_EQ(instr.add_frontend_attributes(attributes), 1)
+      << "only key2 should be added";
+  EXPECT_EQ(instr.add_frontend_attributes(attributes), 0);
   EXPECT_EQ(instr.get_frontend_attribute("key1").value(), "value1")
       << "key1 should not be overwritten";
   EXPECT_EQ(instr.get_frontend_attribute("key2").value(), "value2");
@@ -1313,6 +1345,52 @@ TEST_F(HloInstructionTest, CompareProtoRoundTripWithOrder) {
   EXPECT_EQ(compare_clone->order(), ComparisonOrder::kTotal);
 }
 
+TEST_F(HloInstructionTest, CreateFromProtoRejectsInvalidOriginalValueIndex) {
+  constexpr absl::string_view kHloString = R"(
+HloModule OriginalValueShapeIndex
+
+ENTRY %main (p0: f32[], p1: f32[]) -> (f32[], f32[]) {
+  %p0 = f32[] parameter(0)
+  %p1 = f32[] parameter(1)
+  ROOT %tuple = (f32[], f32[]) tuple(%p0, %p1), origin={({"p0"}, {"p1"})}
+}
+)";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(kHloString));
+  HloModuleProto proto = module->ToProto();
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> roundtrip_module,
+                       HloModule::CreateFromProto(proto, module->config()));
+  EXPECT_NE(roundtrip_module->entry_computation()
+                ->root_instruction()
+                ->original_value(),
+            nullptr);
+
+  OriginalValueElementProto* element = nullptr;
+  for (HloInstructionProto& instruction :
+       *proto.mutable_computations(0)->mutable_instructions()) {
+    if (instruction.has_original_value()) {
+      element = instruction.mutable_original_value()->mutable_elements(0);
+    }
+  }
+  ASSERT_NE(element, nullptr);
+  ASSERT_EQ(element->shape_index_size(), 1);
+
+  // The tuple has only two elements.
+  element->set_shape_index(0, 2);
+  EXPECT_THAT(
+      HloModule::CreateFromProto(proto, module->config()),
+      absl_testing::StatusIs(absl::StatusCode::kInvalidArgument,
+                             HasSubstr("has shape index {2} that is invalid")));
+
+  // The elements of the tuple are not tuples.
+  element->set_shape_index(0, 0);
+  element->add_shape_index(0);
+  EXPECT_THAT(HloModule::CreateFromProto(proto, module->config()),
+              absl_testing::StatusIs(
+                  absl::StatusCode::kInvalidArgument,
+                  HasSubstr("has shape index {0,0} that is invalid")));
+}
+
 TEST_F(HloInstructionTest,
        AsyncUpdatePreservesOutputToOperandAliasingRoundTrip) {
   constexpr absl::string_view kHloString = R"(
@@ -1668,6 +1746,42 @@ ENTRY e {
   EXPECT_THAT(defused_fadd->operands(), ::testing::ElementsAre(p0, p1));
   EXPECT_THAT(defused_ftup->operands(),
               ::testing::ElementsAre(defused_fadd, p1, p2));
+}
+
+TEST_F(HloInstructionTest, FuseInstructionRemovesDuplicateOperandSlots) {
+  constexpr absl::string_view kHlo = R"(
+HloModule m
+
+fused_comp {
+  p0 = f32[8] parameter(0)
+  p1 = f32[8] parameter(1)
+  p2 = f32[8] parameter(2)
+  sum = f32[8] add(p0, p1)
+  ROOT out = f32[8] multiply(sum, p2)
+}
+
+ENTRY e {
+  p0 = f32[8] parameter(0)
+  p1 = f32[8] parameter(1)
+  neg = f32[8] negate(p0)
+  ROOT fusion = f32[8] fusion(neg, neg, p1), kind=kLoop, calls=fused_comp
+}
+)";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(kHlo));
+  HloComputation* entry = module->entry_computation();
+  HloInstruction* neg = FindInstruction(module.get(), "neg");
+  HloInstruction* fusion = entry->root_instruction();
+
+  fusion->FuseInstruction(neg);
+  ASSERT_OK(entry->RemoveInstruction(neg));
+
+  EXPECT_THAT(fusion->operands(), ElementsAre(entry->parameter_instruction(1),
+                                              entry->parameter_instruction(0)));
+  const HloInstruction* root = fusion->fused_expression_root();
+  EXPECT_EQ(root->operand(1), fusion->fused_parameter(0));
+  EXPECT_EQ(root->operand(0)->operand(0), root->operand(0)->operand(1));
+  EXPECT_EQ(root->operand(0)->operand(0)->opcode(), HloOpcode::kNegate);
 }
 }  // namespace
 }  // namespace xla
