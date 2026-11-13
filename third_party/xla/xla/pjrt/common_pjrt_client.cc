@@ -75,6 +75,7 @@ limitations under the License.
 #include "xla/pjrt/host_callback.h"
 #include "xla/pjrt/host_memory_spaces.h"
 #include "xla/pjrt/host_to_device_transfer_manager.h"
+#include "xla/pjrt/infer_dispatch_info.h"
 #include "xla/pjrt/linearize_throttler.h"
 #include "xla/pjrt/pjrt_client.h"
 #include "xla/pjrt/pjrt_compiler.h"
@@ -217,8 +218,6 @@ class PipelinedChunkedTransfer {
         host_ptr_(host_ptr),
         total_chunks_(total_chunks),
         is_h2d_(std::holds_alternative<const void*>(host_ptr_)),
-        zero_h2d_slot_(is_h2d_ &&
-                       plan_->InputNumElems() < plan_->OutputNumElems()),
         slot_bytes_(slot_bytes),
         context_id_(context_id),
         context_(tsl::ContextKind::kThread),
@@ -333,9 +332,6 @@ class PipelinedChunkedTransfer {
           tsl::profiler::ContextType::kPjRt, context_id_);
       CHECK_LE(bytes, slot_bytes_);
       if (is_h2d_) {
-        if (zero_h2d_slot_) {
-          std::memset(slot, 0, bytes);
-        }
         plan_->ExecuteChunk(chunk_id, std::get<const void*>(host_ptr_), slot,
                             /*input_is_global=*/true,
                             /*output_is_global=*/false);
@@ -386,7 +382,6 @@ class PipelinedChunkedTransfer {
   const HostPtr host_ptr_;
   const int total_chunks_;
   const bool is_h2d_;
-  const bool zero_h2d_slot_;
   const size_t slot_bytes_;
   const uint64_t context_id_;
   const tsl::Context context_;
@@ -1175,32 +1170,11 @@ CommonPjRtClient::LoadInternal(
             ? absl::MakeSpan(*result_shape.mutable_tuple_shapes())
             : absl::MakeSpan(&result_shape, 1)));
     ABSL_RETURN_IF_ERROR(canonicalize_shapes(absl::MakeSpan(parameter_shapes)));
-    // canonicalize_shapes calls MakeCanonicalShapeForMemorySpace, which by
-    // default sets dynamic_shape_metadata_prefix_bytes to 1024 for all dynamic
-    // shapes. However, custom call PadRealToStatic consumes dynamic inputs
-    // without the 1024-byte metadata prefix. Find parameters feeding
-    // PadRealToStatic custom calls and explicitly set their prefix bytes to 0.
-    const HloComputation* entry_comp = hlo_module->entry_computation();
-    for (const HloInstruction* instruction : entry_comp->instructions()) {
-      if (instruction->IsCustomCall("PadRealToStatic") &&
-          instruction->operand_count() > 0) {
-        const HloInstruction* operand = instruction->operand(0);
-        while (operand->opcode() == HloOpcode::kCopy ||
-               operand->opcode() == HloOpcode::kBitcast) {
-          operand = operand->operand(0);
-        }
-        CHECK(operand->opcode() == HloOpcode::kParameter);
-        CHECK(operand->shape().IsArray());
-        int64_t param_no = operand->parameter_number();
-        DCHECK_LT(param_no, parameter_shapes.size());
-        DCHECK(parameter_shapes[param_no].IsArray());
-        if (param_no < parameter_shapes.size()) {
-          parameter_shapes[param_no]
-              .mutable_layout()
-              ->set_dynamic_shape_metadata_prefix_bytes(0);
-        }
-      }
-    }
+    // `canonicalize_shapes` (`MakeCanonicalShapeForMemorySpace`)
+    // unconditionally stamps the 1024-byte metadata prefix onto dynamic shapes;
+    // clear it on parameters consumed by `PadRealToStatic`.
+    ABSL_RETURN_IF_ERROR(ClearPadRealToStaticParameterMetadataPrefixes(
+        *hlo_module, absl::MakeSpan(parameter_shapes)));
   }
   using InputHloSnapshotBits =
       CommonPjRtLoadedExecutable::DispatchInfo::InputHloSnapshotBits;
@@ -1391,12 +1365,17 @@ absl::StatusOr<PjRtDeviceEventRef> CommonPjRtClient::LinearizeIntoImpl(
                 HostBufferSemantics::kImmutableOnlyDuringCall,
             device_shape, byte_strides.value_or(absl::Span<const int64_t>()),
             raw_buffer));
+    constexpr int64_t kMaxInlineAsyncLinearizeBytes = 512 * 1024;
+    const int64_t on_device_bytes = raw_buffer->GetOnDeviceSizeInBytes();
     // TODO(parkers): IsCpuId because the linearization pool shares with the
     // execute pool on cpu, so we have potential deadlocks.
     if (host_buffer_semantics ==
             HostBufferSemantics::kImmutableOnlyDuringCall ||
         IsCpuId(platform_id()) ||
-        memory_space->kind_id() == UnpinnedHostMemorySpace::kKindId) {
+        memory_space->kind_id() == UnpinnedHostMemorySpace::kKindId ||
+        (on_device_bytes > 0 &&
+         on_device_bytes <= kMaxInlineAsyncLinearizeBytes &&
+         linearized.IsAvailable() && !linearized.IsError())) {
       if (!linearized.IsAvailable()) {
         tsl::BlockUntilReady(linearized.GetAsyncValue());
       }
@@ -4430,6 +4409,17 @@ CommonPjRtLoadedExecutable::Execute(
     int failed = 0;
     absl::Status first_failure_status;
     const bool profiling_requested = options.execution_profile != nullptr;
+    // A synchronous execution finishes before Execute returns, so that nothing
+    // can be queued behind it while its host callbacks run. PjRt-IFRT runs
+    // every program with host callbacks this way, but only the CPU runtime
+    // honors it. A dispatch from inside a host callback does not wait: it may
+    // be queued behind the program running the callback, because collectives
+    // launch one at a time. Threads that a callback starts, such as
+    // thread_map's, are outside its scope, so a dispatch from one of them
+    // waits here, and deadlocks if the callback joins that thread.
+    const bool sync_wait =
+        options.execution_mode == ExecuteOptions::ExecutionMode::kSynchronous &&
+        IsCpuId(client()->platform_id()) && !ThisThreadIsInsideHostCallback();
     std::vector<ExecutionProfile> device_execution_profiles;
     if (profiling_requested) {
       device_execution_profiles.resize(num_addressable_devices,
@@ -4508,7 +4498,7 @@ CommonPjRtLoadedExecutable::Execute(
           // Phase 2: Launch. It cannot fail.
           results[i] =
               ExecuteLaunch(*launch_args, returned_futures.has_value() ||
-                                              profiling_requested);
+                                              profiling_requested || sync_wait);
 
           absl::MutexLock lock(mu);
           --launching;
@@ -4541,6 +4531,14 @@ CommonPjRtLoadedExecutable::Execute(
       // Return the profile from device 0 because current API supports only a
       // single profile.
       *options.execution_profile = std::move(device_execution_profiles.front());
+    }
+    if (sync_wait) {
+      for (const auto& result : results) {
+        // Errors still reach the caller through the outputs.
+        if (result.ok() && result->future.has_value()) {
+          tsl::BlockUntilReady(result->future->async_value());
+        }
+      }
     }
   }
   VLOG(3) << "Replicated execution complete.";

@@ -21,6 +21,7 @@
     * `tfl.batch_matmul` now supports RHS inputs quantized with N-D blockwise quantization (`BlockwiseQuantization.block_shape`) alongside INT8 affine LHS and output tensors (BATCH_MATMUL op version 5).
     * `tfl.fully_connected` now supports INT2, INT4, UINT4, INT8, UINT8 and INT16 filters quantized with N-D blockwise quantization (`BlockwiseQuantization.block_shape`), including fractional zero points, alongside INT8 per-tensor input and output tensors and an optional INT32 bias carrying its own scale (FULLY_CONNECTED op version 16).
     * `tfl.fully_connected` now supports dynamic range (hybrid) quantization with N-D blockwise quantized filters: FLOAT32 or FLOAT16 input and output, with each input row quantized to INT8 at runtime (symmetrically by default, or asymmetrically with its own zero point when `asymmetric_quantize_inputs` is set), and an optional bias of the input type or FLOAT32 (FULLY_CONNECTED op version 17).
+    * `tfl.embedding_lookup` now supports INT2, INT4, UINT4, INT8, UINT8 and INT16 tables quantized with N-D blockwise quantization (`BlockwiseQuantization.block_shape`), including fractional zero points such as a centered INT2 grid, with FLOAT32 or FLOAT16 outputs (EMBEDDING_LOOKUP op version 6). The converter folds constant blockwise dequantized tables into such lookups.
 * `tf.function` / `PolymorphicFunction`:
     * Added `clear_cache()` method to `PolymorphicFunction` to explicitly clear compiled concrete functions and dispatch tables, freeing retained graph memory.
 
@@ -41,6 +42,10 @@
     so `tf.signal.stft` and `tf.signal.inverse_stft` with the default window
     and an odd `frame_length` now return different values. The new values
     match `scipy.signal.get_window` and `tf.raw_ops.AudioSpectrogram`.
+*   `tf.dtypes.saturate_cast`: `int64` inputs no longer get a wrong upper limit
+    on x86 when the output dtype can hold the `int64` maximum, which clamped
+    every value to the `int64` minimum. `uint32` and `uint64` inputs no longer
+    raise `NotFoundError`.
 *   `tf.data.experimental.CsvDataset` and `make_csv_dataset`: restoring an
     iterator from a checkpoint with `header=True` no longer loses rows or fails
     with a parse error.

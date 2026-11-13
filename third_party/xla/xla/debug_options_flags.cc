@@ -372,6 +372,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_nccl_init_max_rank_per_root_ratio(0);
 
   opts.set_xla_gpu_temp_buffer_use_separate_color(false);
+  opts.set_xla_gpu_temp_buffer_use_collective_color(false);
   opts.set_xla_gpu_require_exclusive_lock(false);
 
   opts.set_xla_gpu_redzone_padding_bytes(8 * 1024 * 1024);
@@ -616,6 +617,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_experimental_enable_raft_for_stable_topk(true);
   opts.set_xla_gpu_experimental_enable_tensor_ir(false);
   opts.set_xla_gpu_experimental_enable_triton_scan(true);
+  opts.set_xla_gpu_experimental_multi_phase_fusion(false);
   opts.set_xla_gpu_async_copy_min_bytes(-1);
 
   // Disable float checks.
@@ -2499,6 +2501,15 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
       "allocate temp buffer to the fixed address on every iteration"));
 
   flag_list->push_back(tsl::Flag(
+      "xla_gpu_temp_buffer_use_collective_color",
+      bool_setter_for(
+          &DebugOptions::set_xla_gpu_temp_buffer_use_collective_color),
+      debug_options->xla_gpu_temp_buffer_use_collective_color(),
+      "If true, allocates temporary buffers for fully-sharded modules (modules "
+      "using all devices in the topology) in the Collective memory space "
+      "(color 7)."));
+
+  flag_list->push_back(tsl::Flag(
       "xla_gpu_require_exclusive_lock",
       bool_setter_for(&DebugOptions::set_xla_gpu_require_exclusive_lock),
       debug_options->xla_gpu_require_exclusive_lock(),
@@ -3809,6 +3820,15 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
       debug_options->xla_gpu_experimental_enable_triton_scan(),
       "If true, lowers eligible associative kScan instructions to Triton "
       "fusions (ScanRewriterTriton)."));
+  flag_list->push_back(tsl::Flag(
+      "xla_gpu_experimental_multi_phase_fusion",
+      bool_setter_for(
+          &DebugOptions::set_xla_gpu_experimental_multi_phase_fusion),
+      debug_options->xla_gpu_experimental_multi_phase_fusion(),
+      "If true, fuses dependent small fusions into nested fusions. Nested "
+      "fusions are emitted as a sequence of phases of a single kernel. Phases "
+      "exchange data via HBM or caches and synchronize with block cluster "
+      "barriers."));
   flag_list->push_back(tsl::Flag(
       "xla_gpu_experimental_ragged_all_to_all_use_device_kernel",
       bool_setter_for(

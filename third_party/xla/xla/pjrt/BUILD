@@ -344,13 +344,18 @@ cc_library(
         "//xla:util",
         "//xla:xla_data_proto_cc",
         "//xla:xla_proto_cc",
+        "//xla/hlo/analysis:hlo_dataflow_analysis",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/ir:hlo_sharding",
+        "//xla/hlo/translate/mhlo_to_hlo:type_to_shape",
         "//xla/mlir/utils:type_util",
         "//xla/service:computation_layout",
+        "//xla/service:device_assignment",
         "//xla/service:hlo_proto_cc",
+        "//xla/service:hlo_value",
         "//xla/service/spmd/shardy/stablehlo_round_trip:export_shardings",
         "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
@@ -364,6 +369,37 @@ cc_library(
         "@llvm-project//mlir:IR",
         "@llvm-project//mlir:Support",
         "@shardy//shardy/dialect/sdy/ir:dialect",
+    ],
+)
+
+xla_cc_test(
+    name = "infer_dispatch_info_test",
+    srcs = ["infer_dispatch_info_test.cc"],
+    deps = [
+        ":infer_dispatch_info",
+        ":mlir_to_hlo",
+        ":pjrt_client",
+        ":pjrt_common",
+        ":pjrt_compiler",
+        ":pjrt_device_description",
+        ":pjrt_executable",
+        ":pjrt_layout",
+        "//xla:shape_util",
+        "//xla:xla_data_proto_cc",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/parser:hlo_parser",
+        "//xla/pjrt/plugin/xla_cpu:cpu_client_options",
+        "//xla/pjrt/plugin/xla_cpu:xla_cpu_pjrt_client",
+        "//xla/service:device_assignment",
+        "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/types:span",
+        "@com_google_googletest//:gtest_main",
+        "@llvm-project//mlir:IR",
     ],
 )
 
@@ -675,6 +711,113 @@ cc_library(
 )
 
 cc_library(
+    name = "pjrt_build_stamp",
+    srcs = ["pjrt_build_stamp.cc"],
+    hdrs = ["pjrt_build_stamp.h"],
+    visibility = internal_visibility([":friends"]),
+    deps = [
+        ":pjrt_common",
+        "//xla/pjrt/proto:pjrt_build_stamp_proto_cc",
+        "//xla/pjrt/proto:pjrt_value_type_proto_cc",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/time",
+        "@com_google_protobuf//:protobuf_lite",
+        "@com_google_protobuf//:timestamp_cc_proto",
+        "@tsl//tsl/platform:fingerprint",
+    ],
+)
+
+cc_library(
+    name = "pjrt_compatibility_versions",
+    srcs = ["pjrt_compatibility_versions.cc"],
+    hdrs = ["pjrt_compatibility_versions.h"],
+    visibility = internal_visibility([":friends"]),
+    deps = [
+        ":pjrt_build_stamp",
+        "//xla/pjrt/proto:pjrt_build_stamp_proto_cc",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+cc_library(
+    name = "pjrt_build_stamp_writer",
+    srcs = ["pjrt_build_stamp_writer.cc"],
+    hdrs = ["pjrt_build_stamp_writer.h"],
+    # Restricted to compiler build stamp factories. Add a package here only if
+    # it registers a build stamp factory.
+    visibility = [":__pkg__"],
+    deps = [
+        ":pjrt_build_stamp",
+        ":pjrt_common",
+        ":pjrt_compatibility_versions",
+        "//xla/pjrt/proto:pjrt_build_stamp_proto_cc",
+        "//xla/pjrt/proto:pjrt_value_type_proto_cc",
+        "//xla/tsl/builddata",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_protobuf//:timestamp_cc_proto",
+    ],
+)
+
+xla_cc_test(
+    name = "pjrt_build_stamp_writer_test",
+    srcs = ["pjrt_build_stamp_writer_test.cc"],
+    deps = [
+        ":pjrt_build_stamp",
+        ":pjrt_build_stamp_writer",
+        "//xla/pjrt/proto:pjrt_build_stamp_proto_cc",
+        "//xla/tsl/builddata",
+        "//xla/tsl/util/proto:proto_matchers",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/time",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+xla_cc_test(
+    name = "pjrt_compatibility_versions_test",
+    srcs = ["pjrt_compatibility_versions_test.cc"],
+    deps = [
+        ":pjrt_build_stamp",
+        ":pjrt_build_stamp_writer",
+        ":pjrt_compatibility_versions",
+        "//xla/pjrt/proto:pjrt_build_stamp_proto_cc",
+        "//xla/tsl/util/proto:proto_matchers",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+xla_cc_test(
+    name = "pjrt_build_stamp_test",
+    srcs = ["pjrt_build_stamp_test.cc"],
+    deps = [
+        ":pjrt_build_stamp",
+        "//xla/pjrt/proto:pjrt_build_stamp_proto_cc",
+        "//xla/tsl/util/proto:parse_text_proto",
+        "//xla/tsl/util/proto:proto_matchers",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/time",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "pjrt_compiler",
     srcs = ["pjrt_compiler.cc"],
     hdrs = ["pjrt_compiler.h"],
@@ -752,6 +895,7 @@ cc_library(
         "//xla/runtime:device_id",
         "//xla/runtime:process_id",
         "@com_google_absl//absl/container:inlined_vector",
+        "@com_google_absl//absl/strings:string_view",
     ],
 )
 
