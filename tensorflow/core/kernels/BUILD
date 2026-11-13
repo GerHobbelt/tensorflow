@@ -1744,6 +1744,8 @@ tf_cc_test(
         "//tensorflow/core:test",
         "//tensorflow/core:test_main",
         "//tensorflow/core:testlib",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
     ],
 )
 
@@ -4924,6 +4926,7 @@ tf_kernel_library(
         "//tensorflow/core:lib",
         "//tensorflow/core:lib_internal",
         "//tensorflow/core/framework:bounds_check",
+        "//tensorflow/core/platform:errors",
         "//tensorflow/core/platform:stream_executor",
         "//tensorflow/core/util:overflow",
         "@com_google_absl//absl/log:check",
@@ -4932,6 +4935,23 @@ tf_kernel_library(
         "@eigen_archive//:eigen3",
         "@local_config_cuda//cuda:cudnn_header",
         "@xla//xla/tsl/framework/fixedpoint",
+    ],
+)
+
+tf_cuda_only_cc_test(
+    name = "maxpooling_op_gpu_test",
+    size = "small",
+    srcs = ["maxpooling_op_gpu_test.cu.cc"],
+    deps = [
+        ":pooling_ops",
+        ":pooling_ops_gpu_hdrs",
+        "//tensorflow/core:framework",
+        "//tensorflow/core:test",
+        "//tensorflow/core:test_main",
+        "//tensorflow/core/platform:status_matchers",
+        "//tensorflow/core/util:tensor_format",
+        "@com_google_absl//absl/status",
+        "@eigen_archive//:eigen3",
     ],
 )
 
@@ -4977,6 +4997,7 @@ cc_library(
         "//tensorflow/core/util:padding",
         "//tensorflow/core/util:tensor_format",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings",
         "@eigen_archive//:eigen3",
         "@xla//xla/tsl/framework/fixedpoint",
     ],
