@@ -701,6 +701,7 @@ cc_library(
         "//xla/tsl/platform:statusor",
         "//xla/tsl/platform:test",
         "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/base",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/container:inlined_vector",
         "@com_google_absl//absl/flags:flag",
@@ -741,12 +742,15 @@ cc_library(
         ":internal",
     ]),
     deps = [
+        ":attribute_map",
         ":ifrt",
         ":test_util",
         "//xla/tsl/platform:statusor",
         "//xla/tsl/platform:test",
         "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
     ],
     alwayslink = True,
 )
@@ -780,6 +784,11 @@ cc_library(
         "@com_google_absl//absl/types:span",
     ],
     alwayslink = True,
+)
+
+build_test(
+    name = "bundle_test_no_impl",
+    targets = [":bundle_impl_test_lib"],
 )
 
 cc_library(
@@ -1169,8 +1178,11 @@ xla_cc_test(
         ":ifrt",
         ":serdes_test_util",
         ":serdes_version",
+        "//xla/tsl/concurrency:ref_count",
         "//xla/tsl/platform:env",
         "//xla/tsl/platform:statusor",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",
@@ -1527,6 +1539,7 @@ xla_cc_test(
     name = "user_context_test",
     srcs = ["user_context_test.cc"],
     deps = [
+        ":rtti",
         ":user_context",
         ":user_context_test_util",
         "//xla/tsl/concurrency:ref_count",
@@ -1707,6 +1720,9 @@ xla_cc_test(
         ":serdes_version",
         "//xla/tsl/platform:statusor",
         "//xla/tsl/platform:test",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:cord",
         "@com_google_absl//absl/types:span",
