@@ -873,6 +873,7 @@ xla_cc_test(
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/hash",
+        "@com_google_absl//absl/hash:hash_testing",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest",
@@ -6081,7 +6082,7 @@ xla_aot_compile_gpu(
     xla_flags = " ".join([
         "--xla_gpu_experimental_enable_conv_fusion=true",
         "--xla_gpu_cudnn_deviceless_compilation_mode=CUDNN_DEVICELESS_COMPILATION_AUTO",
-        "--xla_gpu_experimental_autotune_backends=cudnn",
+        "--xla_config_assigner_backends=cudnn",
     ]),
 )
 
