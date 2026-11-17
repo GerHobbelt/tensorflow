@@ -49,10 +49,10 @@ limitations under the License.
 #include "stablehlo/dialect/StablehloOps.h"  // from @stablehlo
 #include "stablehlo/dialect/VhloOps.h"  // from @stablehlo
 #include "stablehlo/transforms/Passes.h"  // from @stablehlo
-#include "tensorflow/compiler/mlir/lite/common/tfl_pass_config.h"
-#include "tensorflow/compiler/mlir/lite/converter_flags.pb.h"
+#include "tensorflow/compiler/mlir/lite/converter_v2_options.pb.h"
 #include "tensorflow/compiler/mlir/lite/core/macros.h"
 #include "tensorflow/compiler/mlir/lite/debug/debug.h"
+#include "tensorflow/compiler/mlir/lite/debug/debug_options.pb.h"
 #include "tensorflow/compiler/mlir/lite/export/export.h"
 #include "tensorflow/compiler/mlir/lite/ir/tfl_ops.h"
 #include "tensorflow/compiler/mlir/lite/metrics/error_collector_inst.h"
@@ -69,8 +69,6 @@ limitations under the License.
 #include "tensorflow/compiler/mlir/lite/transforms/pass_registry_utils.h"
 #include "tensorflow/compiler/mlir/lite/transforms/tfl_passes.h"
 #include "xla/mlir/utils/error_util.h"
-#include "xla/mlir_hlo/mhlo/IR/hlo_ops.h"
-#include "xla/mlir_hlo/mhlo/transforms/passes.h"
 #include "xla/mlir_hlo/stablehlo_ext/transforms/passes.h"
 #include "xla/tsl/platform/env.h"
 #include "xla/tsl/platform/errors.h"
@@ -217,20 +215,18 @@ void AddLoweringPasses(mlir::OpPassManager& pass_manager) {
   pass_manager.addNestedPass<mlir::func::FuncOp>(
       mlir::odml::createStablehloFuseConvolutionPass());
 
-  // Build StableHLO composite from PyTorch mark_tensor ops before MHLO bridge
+  // Build StableHLO composite from PyTorch mark_tensor ops.
   pass_manager.addPass(mlir::odml::createBuildStableHLOCompositePass());
   pass_manager.addPass(mlir::createInlinerPass());
 
-  // StableHLO -> MHLO bridge
-  pass_manager.addPass(mlir::mhlo::createStablehloLegalizeToHloPass());
-
-  // Composite lowering when IR is in MHLO
+  // Composite lowering.
   pass_manager.addPass(mlir::odml::CreateCompositeLoweringPass());
   pass_manager.addPass(mlir::createSymbolDCEPass());
 
-  // MHLO algebraic optimizations
-  pass_manager.addNestedPass<mlir::func::FuncOp>(
-      mlir::mhlo::createLegalizeEinsumToDotGeneralPass());
+  // StableHLO algebraic optimizations. (No einsum -> dot_general legalization:
+  // JAX and PyTorch lower einsum to dot_general themselves; stablehlo.einsum is
+  // only produced from TF, which goes through
+  // AddCoreStablehloOptimizationPasses.)
   pass_manager.addNestedPass<mlir::func::FuncOp>(
       mlir::odml::createOptimizePass());
 
@@ -244,10 +240,6 @@ void AddLoweringPasses(mlir::OpPassManager& pass_manager) {
   // HLO -> TFLite legalization
   pass_manager.addNestedPass<mlir::func::FuncOp>(
       mlir::odml::CreateUniformQuantizedStableHloToTflPass());
-  // TODO(markoristic): Temporary. PrepareHlo and the HLO->TFL legalization
-  // consume StableHLO while the preceding passes still produce MHLO. Remove
-  // once the whole pipeline runs on StableHLO.
-  pass_manager.addPass(mlir::mhlo::createHloLegalizeToStablehloPass());
   // Fold and simplify StableHLO into the canonical form the legalization
   // expects (MHLO did this through its folders and canonicalizations).
   pass_manager.addNestedPass<mlir::func::FuncOp>(
@@ -259,8 +251,6 @@ void AddLoweringPasses(mlir::OpPassManager& pass_manager) {
   pass_manager.addPass(mlir::odml::CreateUnfoldSplatConstantPass());
   pass_manager.addPass(mlir::odml::CreateLegalizeHloToTfLitePass());
 
-  // Legalize remaining MHLO ops to StableHLO
-  pass_manager.addPass(mlir::mhlo::createHloLegalizeToStablehloPass());
   pass_manager.addNestedPass<mlir::func::FuncOp>(
       mlir::odml::createLegalizeCompositeToCustomOpPass());
 }
@@ -272,8 +262,7 @@ void AddLoweringPasses(mlir::OpPassManager& pass_manager) {
 // the blobs that other modules in the same context (the preserve-region
 // bodies) still reference, so that they are not released.
 void AddOptimizationPasses(mlir::OpPassManager& pass_manager,
-                           const mlir::TFL::PassConfig& pass_config,
-                           const tflite::ConverterFlags& converter_flags,
+                           const tflite::ConverterV2Options& options,
                            std::shared_ptr<const llvm::StringSet<>>
                                extra_live_resource_keys = nullptr) {
   // =========================================================================
@@ -286,17 +275,14 @@ void AddOptimizationPasses(mlir::OpPassManager& pass_manager,
 
   // Final TFLite optimizations
   pass_manager.addPass(mlir::TFL::CreatePushTransposeThroughEwisePass());
-  {
-    mlir::TFL::OptimizeBroadcastLikePassOptions options;
-    options.unsafe_fuse_dynamic_shaped_broadcast =
-        pass_config.unsafe_fuse_dynamic_shaped_broadcast;
-    pass_manager.addNestedPass<mlir::func::FuncOp>(
-        mlir::TFL::Create<mlir::TFL::OptimizeBroadcastLikePass>(options));
-  }
+  // The default options keep unsafe fusion of dynamic shaped broadcasts off.
+  pass_manager.addNestedPass<mlir::func::FuncOp>(
+      mlir::TFL::Create<mlir::TFL::OptimizeBroadcastLikePass,
+                        mlir::TFL::OptimizeBroadcastLikePassOptions>());
   pass_manager.addNestedPass<mlir::func::FuncOp>(
       mlir::TFL::CreateOptimizePass());
 
-  if (!pass_config.unfold_batch_matmul) {
+  if (!options.unfold_batchmatmul()) {
     pass_manager.addPass(mlir::TFL::CreateLargeConstantFoldPass(
         /*fold_fp16_resource_casts=*/false, /*fold_elementwise_ops=*/true));
     pass_manager.addNestedPass<mlir::func::FuncOp>(
@@ -340,7 +326,7 @@ void AddOptimizationPasses(mlir::OpPassManager& pass_manager,
   // type so that they can be exported.
   pass_manager.addNestedPass<mlir::func::FuncOp>(
       mlir::TFL::CreateLowerBlockwiseDequantizePass());
-  if (pass_config.fold_fp16_casts_into_fully_connected) {
+  if (options.fold_fp16_casts_into_fully_connected()) {
     pass_manager.addNestedPass<mlir::func::FuncOp>(
         mlir::TFL::CreateFoldFp16CastsIntoFullyConnectedPass());
   }
@@ -348,7 +334,7 @@ void AddOptimizationPasses(mlir::OpPassManager& pass_manager,
       mlir::createCanonicalizerPass());
   pass_manager.addPass(mlir::createSymbolDCEPass());
   pass_manager.addPass(mlir::TFL::CreateCleanupOptimizationBarrierPass());
-  if (!converter_flags.enable_x64()) {
+  if (!options.enable_x64()) {
     pass_manager.addNestedPass<mlir::func::FuncOp>(
         mlir::TFL::CreateDowncastX64Pass());
     pass_manager.addNestedPass<mlir::func::FuncOp>(
@@ -376,7 +362,7 @@ void AddOptimizationPasses(mlir::OpPassManager& pass_manager,
 // and `DowncastX64` narrows both function signatures and all op results,
 // composites included, in both pipelines.
 void AddPreserveRegionPasses(mlir::OpPassManager& pass_manager,
-                             const tflite::ConverterFlags& converter_flags) {
+                             const tflite::ConverterV2Options& options) {
   pass_manager.addNestedPass<mlir::func::FuncOp>(
       mlir::TFL::CreateCastBf16OpsToF32Pass());
 
@@ -395,7 +381,7 @@ void AddPreserveRegionPasses(mlir::OpPassManager& pass_manager,
       mlir::TFL::CreateLowerBlockwiseDequantizePass());
 
   pass_manager.addPass(mlir::TFL::CreateCleanupOptimizationBarrierPass());
-  if (!converter_flags.enable_x64()) {
+  if (!options.enable_x64()) {
     // Unlike the main pipeline this is not followed by a canonicalizer, so a
     // 64-bit float constant in a region keeps the `tfl.cast` this inserts.
     pass_manager.addNestedPass<mlir::func::FuncOp>(
@@ -471,27 +457,26 @@ static void AttachPassTiming(mlir::PassManager& pm,
   pm.enableTiming(std::move(timing_manager));
 }
 
-absl::Status ConvertStableHloToTFLite(
-    mlir::ModuleOp module, const tflite::ConverterFlags& converter_flags,
-    const mlir::TFL::PassConfig& pass_config,
-    llvm::raw_pwrite_stream& export_stream) {
+absl::Status ConvertStableHloToTFLite(mlir::ModuleOp module,
+                                      const tflite::ConverterV2Options& options,
+                                      llvm::raw_pwrite_stream& export_stream) {
   mlir::MLIRContext* context = module->getContext();
   mlir::DialectRegistry registry;
   mlir::func::registerInlinerExtension(registry);
-  registry.insert<mlir::TFL::TensorFlowLiteDialect, mlir::mhlo::MhloDialect,
+  registry.insert<mlir::TFL::TensorFlowLiteDialect,
                   mlir::stablehlo::StablehloDialect, mlir::vhlo::VhloDialect,
                   mlir::quant::QuantDialect,
                   mlir::quantfork::QuantizationForkDialect>();
   context->appendDialectRegistry(registry);
   context->loadAllAvailableDialects();
 
-  bool enable_debug = converter_flags.enable_debug();
-  std::string debug_dir = ConversionFailureReporter::GetOrCreateDebugDir(
-      converter_flags.debug_dir());
+  bool enable_debug = options.enable_debug();
+  std::string debug_dir =
+      ConversionFailureReporter::GetOrCreateDebugDir(options.debug_dir());
 
   int64_t elide_elements_larger_than =
-      converter_flags.debug_options().has_elide_elementsattrs_if_larger()
-          ? converter_flags.debug_options().elide_elementsattrs_if_larger()
+      options.debug_options().has_elide_elementsattrs_if_larger()
+          ? options.debug_options().elide_elementsattrs_if_larger()
           : 8;
 
   if (auto status = VerifyInputModule(module, debug_dir, enable_debug,
@@ -526,10 +511,10 @@ absl::Status ConvertStableHloToTFLite(
               pm.getContext()));
       AttachPassTiming(pm, timing_session);
       pm.addInstrumentation(failure_coordinator.CreateInstrumentation(
-          converter_flags.debug_options().print_ir_before(),
-          converter_flags.debug_options().print_ir_after()));
+          options.debug_options().print_ir_before(),
+          options.debug_options().print_ir_after()));
     } else {
-      tensorflow::InitPassManager(pm, converter_flags.debug_options());
+      tensorflow::InitPassManager(pm, options.debug_options());
     }
 
     add_passes(pm);
@@ -557,7 +542,7 @@ absl::Status ConvertStableHloToTFLite(
 
     if (!HasPreserveRegions(module)) {
       return run_passes(module, [&](mlir::OpPassManager& pm) {
-        AddOptimizationPasses(pm, pass_config, converter_flags);
+        AddOptimizationPasses(pm, options);
         AddFinalizePasses(pm);
       });
     }
@@ -572,15 +557,14 @@ absl::Status ConvertStableHloToTFLite(
       return mlir::success();
     }));
     TF_RETURN_IF_ERROR(run_passes(*regions, [&](mlir::OpPassManager& pm) {
-      AddPreserveRegionPasses(pm, converter_flags);
+      AddPreserveRegionPasses(pm, options);
     }));
     // The region bodies are final now. The blobs they reference must survive
     // the main module's pruning until the bodies are stitched back.
     auto region_resource_keys = std::make_shared<llvm::StringSet<>>();
     CollectResourceKeys(*regions, *region_resource_keys);
     TF_RETURN_IF_ERROR(run_passes(module, [&](mlir::OpPassManager& pm) {
-      AddOptimizationPasses(pm, pass_config, converter_flags,
-                            region_resource_keys);
+      AddOptimizationPasses(pm, options, region_resource_keys);
     }));
     TF_RETURN_IF_ERROR(
         run_step([&] { return StitchPreserveRegions(module, *regions); }));

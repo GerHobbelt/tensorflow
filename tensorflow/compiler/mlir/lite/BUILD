@@ -2238,6 +2238,7 @@ tf_cc_binary(
         "@stablehlo//:stablehlo_ops",
         "@xla//xla/hlo/translate/hlo_to_mhlo:translate",
         "@xla//xla/mlir_hlo",
+        "@xla//xla/mlir_hlo:mhlo_passes",
     ],
 )
 
@@ -2290,7 +2291,6 @@ cc_library(
         "@llvm-project//mlir:Support",
         "@llvm-project//mlir:Transforms",
         "@stablehlo//:stablehlo_passes",
-        "@xla//xla/mlir_hlo:mhlo_passes",
         "@xla//xla/mlir_hlo:stablehlo_extension_passes",
     ],
 )
@@ -2562,6 +2562,17 @@ tf_proto_library(
     make_default_target_header_only = True,
     protodeps = [":types_proto"],
     visibility = ["//visibility:public"],
+)
+
+# Options of the Converter V2 path (python:mlir_bytecode_to_tflite).
+# Not header-only, like metrics:converter_error_data_proto: it is only linked via
+# python:mlir_bytecode_to_tflite and python:converter_python_api. Do not link it
+# into targets in multiple shared objects.
+tf_proto_library(
+    name = "converter_v2_options_proto",
+    srcs = ["converter_v2_options.proto"],
+    protodeps = ["//tensorflow/compiler/mlir/lite/debug:debug_options_proto"],
+    visibility = [":__subpackages__"],
 )
 
 # copybara:uncomment_begin(google-only)
