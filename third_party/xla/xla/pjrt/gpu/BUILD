@@ -74,6 +74,41 @@ cc_library(
 )
 
 cc_library(
+    name = "gpu_dma_buf_cache",
+    srcs = ["gpu_dma_buf_cache.cc"],
+    hdrs = ["gpu_dma_buf_cache.h"],
+    deps = [
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor/gpu:dma_buf",
+        "//xla/tsl/framework:allocator",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/functional:function_ref",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/synchronization",
+    ],
+)
+
+xla_cc_test(
+    name = "gpu_dma_buf_cache_test",
+    srcs = ["gpu_dma_buf_cache_test.cc"],
+    tags = ["no_windows"],
+    deps = [
+        ":gpu_dma_buf_cache",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor/gpu:dma_buf",
+        "//xla/tsl/platform:env",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "gpu_helpers",
     srcs = ["gpu_helpers.cc"],
     hdrs = ["gpu_helpers.h"],
@@ -163,6 +198,7 @@ cc_library(
     deps = [
         ":allocator_config",
         ":cross_host_transfer_clique_key",
+        ":gpu_dma_buf_cache",
         ":gpu_helpers",
         ":gpu_metrics",
         ":se_gpu_pjrt_cross_host_transfer_proto_cc",
@@ -207,6 +243,7 @@ cc_library(
         "//xla/pjrt:pjrt_executable",
         "//xla/pjrt:raw_buffer",
         "//xla/pjrt:worker_thread",
+        "//xla/pjrt/c:pjrt_c_api_hdrs",
         "//xla/pjrt/distributed:in_memory_key_value_store",
         "//xla/pjrt/distributed:key_value_store_interface",
         "//xla/pjrt/distributed:protocol_proto_cc",
@@ -241,6 +278,7 @@ cc_library(
         "//xla/stream_executor:stream",
         "//xla/stream_executor:stream_executor_address_allocator",
         "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/gpu:dma_buf",
         "//xla/stream_executor/gpu:gpu_executor_header",
         "//xla/stream_executor/integrations:tf_allocator_adapter",
         "//xla/tsl/concurrency:async_value",
@@ -306,6 +344,7 @@ cc_library(
     visibility = internal_visibility(["//xla/pjrt/gpu:legacy_gpu_client_users"]),
     deps = [
         ":allocator_config",
+        ":gpu_dma_buf_cache",
         ":se_gpu_pjrt_client_impl",
         ":se_gpu_pjrt_compiler_cuda_registration",
         ":se_gpu_topology_description",
@@ -326,6 +365,7 @@ cc_library(
         "//xla/pjrt:pjrt_compiler",
         "//xla/pjrt:pjrt_executable",
         "//xla/pjrt:raw_buffer",
+        "//xla/pjrt/c:pjrt_c_api_hdrs",
         "//xla/pjrt/distributed:key_value_store_interface",
         "//xla/pjrt/distributed/coordination:coordination_service_proto_cc",
         "//xla/pjrt/plugin/xla_gpu:xla_gpu_client_options",

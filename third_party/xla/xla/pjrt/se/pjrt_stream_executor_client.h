@@ -311,14 +311,14 @@ class PjRtStreamExecutorRawClient : public PjRtRawClient {
 
   absl::StatusOr<PjRtRawBufferRef> AllocateRawBuffer(
       PJRT_Memory* memory_space, size_t on_device_bytes_count,
-      bool retry_on_oom, tsl::AsyncValueRef<bool> allocate_after) override;
+      bool retry_on_oom, PjRtDeviceEventRef allocate_after) override;
 
   absl::StatusOr<PjRtRawBufferRef> AllocateRawBufferForExecute(
       PJRT_Memory* memory_space, size_t on_device_bytes_count,
       bool retry_on_oom) override;
 
-  absl::StatusOr<std::pair<PjRtRawBufferRef,
-                           CommonPjRtClient::PjRtFulfillAliasRawBufferCallback>>
+  absl::StatusOr<
+      std::pair<PjRtRawBufferRef, PjRtFulfillAliasRawBufferCallbackRef>>
   CreateRawBufferChannel(PJRT_Memory* memory_space,
                          size_t on_device_bytes_count) override;
 
@@ -354,6 +354,16 @@ class PjRtStreamExecutorRawClient : public PjRtRawClient {
       PjRtDeviceEventRefVector transfer_dependencies,
       std::vector<CommonPjRtClient::CrossHostTransferSpec> transfer_specs);
 
+  // Starts one external DMA access for `device_buffer` on `local_device`.
+  // Backends that expose device memory as a Linux dma-buf override this.
+  virtual tsl::AsyncValueRef<PjRtRawBufferInterface::ExternalDmaAccess>
+  AcquireExternalDmaAccess(
+      LocalDeviceState* local_device, const PJRT_Memory* memory_space,
+      tsl::AsyncValueRef<RawSEDeviceMemory> device_buffer) {
+    return tsl::MakeErrorAsyncValueRef(absl::UnimplementedError(
+        "External DMA is not supported by this PjRtStreamExecutorRawClient."));
+  }
+
   absl::StatusOr<PjRtDeviceEventRef> CreateDeviceEvent(
       LocalDeviceId local_device_id, int memory_kind_id,
       Future<> dependency) override;
@@ -365,7 +375,7 @@ class PjRtStreamExecutorRawClient : public PjRtRawClient {
   absl::Status DmaUnmap(void* data) override;
 
   void LaunchOnDevice(LocalDeviceId device_id,
-                      absl::AnyInvocable<void()> execute_fn) const override;
+                      PjRtOnceCallbackRef execute_fn) const override;
 
   absl::StatusOr<PjRtRawBufferRef> ImportForeignMemory(
       PJRT_Memory* memory_space, void* device_ptr, size_t size,

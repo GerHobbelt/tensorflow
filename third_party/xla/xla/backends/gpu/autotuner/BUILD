@@ -4,10 +4,6 @@ load("//xla:xla.default.bzl", "xla_cc_binary", "xla_cc_test")
 load("//xla/tests:build_defs.bzl", "AMD_GPU_ANY_BACKEND", "xla_test")
 load("//xla/tsl:tsl.default.bzl", "get_compatible_with_portable")
 load(
-    "//xla/tsl/platform:build_config.bzl",
-    "tf_proto_library",
-)
-load(
     "//xla/tsl/platform/default:cuda_build_defs.bzl",
     "if_cuda_is_configured",
 )
@@ -402,6 +398,7 @@ xla_test(
         "//xla:xla_proto_cc",
         "//xla/backends/autotuner:codegen_backend",
         "//xla/backends/gpu/codegen/emitters:mlir_kernel_emitter",
+        "//xla/backends/gpu/hlo/analysis:alias_info",
         "//xla/backends/gpu/target_config",
         "//xla/backends/gpu/transforms:block_scaling_rewriter",
         "//xla/hlo/ir:hlo",
@@ -409,7 +406,6 @@ xla_test(
         "//xla/hlo/testlib:hlo_hardware_independent_test_base",
         "//xla/service:compiler",
         "//xla/service:platform_util",
-        "//xla/service/gpu:alias_info",
         "//xla/service/gpu:backend_configs_cc",
         "//xla/service/gpu:cublas_cudnn",
         "//xla/service/gpu:ir_emission_utils",
@@ -449,8 +445,8 @@ cc_library(
         "//xla/backends/gpu/autotuner/triton:triton_configs",
         "//xla/backends/gpu/codegen/triton:support",
         "//xla/backends/gpu/transforms:convert_triton_gemm_config",
-        "//xla/backends/gpu/transforms:fusion_wrapper",
-        "//xla/backends/gpu/transforms:priority_fusion",
+        "//xla/backends/gpu/transforms/fusion:fusion_wrapper",
+        "//xla/backends/gpu/transforms/fusion:priority_fusion",
         "//xla/codegen/tiling:tile",
         "//xla/codegen/tiling:tiled_hlo",
         "//xla/hlo/analysis:alias_info",
@@ -509,6 +505,7 @@ xla_test(
         "//xla:xla_proto_cc",
         "//xla/backends/autotuner:codegen_backend",
         "//xla/backends/gpu/codegen/emitters:mlir_kernel_emitter",
+        "//xla/backends/gpu/hlo/analysis:alias_info",
         "//xla/backends/gpu/target_config",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/testlib:hlo_hardware_independent_test_base",
@@ -516,7 +513,6 @@ xla_test(
         "//xla/service:executable",
         "//xla/service:hlo_module_config",
         "//xla/service:platform_util",
-        "//xla/service/gpu:alias_info",
         "//xla/service/gpu:backend_configs_cc",
         "//xla/service/gpu:gpu_device_info_for_tests",
         "//xla/service/gpu:ir_emission_utils",
@@ -952,8 +948,8 @@ cc_library(
         "//xla/backends/gpu/cost_model:gpu_hlo_cost_analysis",
         "//xla/backends/gpu/cost_model:gpu_indexing_performance_model",
         "//xla/backends/gpu/cost_model:gpu_performance_model_base",
-        "//xla/backends/gpu/transforms:fusion_wrapper",
-        "//xla/backends/gpu/transforms:priority_fusion",
+        "//xla/backends/gpu/transforms/fusion:fusion_wrapper",
+        "//xla/backends/gpu/transforms/fusion:priority_fusion",
         "//xla/hlo/analysis:alias_info",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/pass:hlo_pass_pipeline",
@@ -1001,6 +997,7 @@ xla_test(
         "//xla:xla_proto_cc",
         "//xla/backends/autotuner:codegen_backend",
         "//xla/backends/gpu/codegen/emitters:mlir_kernel_emitter",
+        "//xla/backends/gpu/hlo/analysis:alias_info",
         "//xla/backends/gpu/transforms:dot_algorithm_rewriter",
         "//xla/backends/gpu/transforms:gemm_rewriter",
         "//xla/backends/gpu/transforms:scaled_dot_rewriter",
@@ -1010,7 +1007,6 @@ xla_test(
         "//xla/service:compiler",
         "//xla/service:executable",
         "//xla/service:platform_util",
-        "//xla/service/gpu:alias_info",
         "//xla/service/gpu:gpu_executable",
         "//xla/service/gpu:mlir_context_pool",
         "//xla/stream_executor:device_description",
@@ -1421,17 +1417,6 @@ xla_test(
         "//xla/tsl/platform:statusor",
         "@com_google_absl//absl/strings:string_view",
         "@com_google_googletest//:gtest_main",
-    ],
-)
-
-tf_proto_library(
-    name = "gpu_autotuning_proto",
-    srcs = ["gpu_autotuning.proto"],
-    deps = [
-        "//xla:autotuning_proto",
-        "//xla:xla_data_proto",
-        "//xla/service:hlo_proto",
-        "//xla/service/gpu:backend_configs",
     ],
 )
 

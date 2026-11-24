@@ -34,6 +34,7 @@ limitations under the License.
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
 #include "xla/backends/cpu/target_machine_options.h"
+#include "xla/backends/gpu/hlo/analysis/alias_info.h"
 #include "xla/backends/gpu/runtime/annotation.h"
 #include "xla/backends/gpu/runtime/collective_memory_cache.h"
 #include "xla/backends/gpu/runtime/execution_stream_id.h"
@@ -49,7 +50,6 @@ limitations under the License.
 #include "xla/service/computation_layout.h"
 #include "xla/service/device_assignment.h"
 #include "xla/service/executable.h"
-#include "xla/service/gpu/alias_info.h"
 #include "xla/service/gpu/buffer_allocations.h"
 #include "xla/service/gpu/gpu_executable.pb.h"
 #include "xla/service/gpu/gpu_executable_buffer_allocator.h"
@@ -464,6 +464,7 @@ class GpuExecutable : public Executable {
   // |--------------------------------------|--------------------------|
   // | ExecuteThunks (NCCL channels, stream | runtime_debug_options_   |
   // | priority, nccl_window_symmetric,     |                          |
+  // | cache_nccl_window_in_communicator,   |                          |
   // | progress tracking, timeouts,         |                          |
   // | rendezvous timeouts)                 |                          |
   // | Buffer allocator (command buffer     | runtime_debug_options_   |

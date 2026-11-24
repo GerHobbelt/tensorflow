@@ -32,7 +32,6 @@ limitations under the License.
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Operation.h"
-#include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
@@ -544,7 +543,6 @@ mlir::LogicalResult VerifyCallOpAliasesAndDonations(IfrtCallOpInterface op,
 // shards more than once within the same op.
 mlir::LogicalResult VerifyBitcastArraysOp(BitcastArraysOp op,
                                           DonationTracker& tracker) {
-  CHECK(op.getDonated());
   if (mlir::failed(tracker.DonateInputs(op, op.getInputs(), /*donated=*/true,
                                         /*allow_duplicates=*/false))) {
     return mlir::failure();
@@ -772,7 +770,7 @@ class IfrtVerifyDonationPass
 void IfrtVerifyDonationPass::runOnOperation() {
   mlir::func::FuncOp func_op = getOperation();
   // We only need to run this pass on IFRT functions.
-  if (!IsIfrtFunction(func_op) || func_op.getBody().empty()) {
+  if (!IsIfrtFunction(func_op)) {
     return;
   }
 

@@ -312,6 +312,7 @@ xla_cc_test(
         ":common_pjrt_client",
         ":pjrt_client",
         ":pjrt_executable",
+        ":raw_buffer",
         ":raw_pjrt_client",
         "//xla:literal",
         "//xla:literal_util",
@@ -322,6 +323,9 @@ xla_cc_test(
         "//xla/hlo/builder:xla_computation",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/parser:hlo_parser",
+        "//xla/pjrt/c:pjrt_c_api_hdrs",
+        "//xla/pjrt/c:pjrt_c_api_raw_client_hdrs",
+        "//xla/pjrt/c:pjrt_c_api_status_utils",
         "//xla/pjrt/plugin/xla_cpu:cpu_client_options",
         "//xla/pjrt/plugin/xla_cpu:xla_cpu_pjrt_client",
         "//xla/runtime:device_id",
@@ -1244,6 +1248,7 @@ cc_library(
     ],
     hdrs = ["transpose_kernels.h"],
     deps = [
+        "//xla:compiler_macros",
         "@com_google_absl//absl/base:core_headers",
         "@highway//:hwy",
     ],
@@ -1254,11 +1259,11 @@ xla_cc_test(
     srcs = ["transpose_kernels_test.cc"],
     deps = [
         ":transpose_kernels",
-        "//xla:types",
         "//xla/hlo/testlib:test",
         "//xla/tsl/platform:test_main",
-        "@com_google_absl//absl/numeric:int128",
+        "@com_google_absl//absl/cleanup",
         "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/types:span",
         "@highway//:hwy",
     ],
 )
@@ -1369,6 +1374,7 @@ xla_cc_test(
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/base",
         "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/cleanup",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
@@ -1380,6 +1386,7 @@ xla_cc_test(
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/types:span",
         "@eigen_archive//:eigen3",
+        "@highway//:hwy",
     ],
 )
 
