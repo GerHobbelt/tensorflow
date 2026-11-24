@@ -20,7 +20,7 @@ load(
     "xla_py_proto_library",
 )
 load("//xla/stream_executor:build_defs.bzl", "if_gpu_is_configured")
-load("//xla/tests:build_defs.bzl", "xla_test")
+load("//xla/tests:build_defs.bzl", "AMD_GPU_ANY_BACKEND", "xla_test")
 load(
     "//xla/tsl:tsl.bzl",
     "if_cuda_or_rocm",
@@ -290,13 +290,13 @@ cc_library(
         "//xla:xla_data_proto_cc",
         "//xla/hlo/pass:hlo_pass_pipeline",
         "//xla/hlo/transforms:sharding_propagation",
+        "//xla/hlo/transforms/expanders:batchnorm_expander",
         "//xla/hlo/transforms/expanders:cholesky_expander",
         "//xla/hlo/transforms/expanders:rng_bit_generator_expander",
         "//xla/hlo/transforms/expanders:rng_expander",
-        "//xla/service:batchnorm_expander",
+        "//xla/hlo/transforms/expanders:triangular_solve_expander",
         "//xla/service:hlo_proto_cc",
         "//xla/service:hlo_verifier",
-        "//xla/service:triangular_solve_expander",
         "//xla/service/spmd:spmd_partitioner",
         "//xla/tsl/util:command_line_flags",
     ],
@@ -735,15 +735,6 @@ xla_cc_test(
     ],
 )
 
-# This target is used to reproduce miscompiles in OSS outside of TF, and it can
-# not have any dependencies apart from the standard library.
-cc_library(
-    name = "driver",
-    srcs = ["driver.cc"],
-    tags = if_google(["nofixdeps"]),
-    deps = [],
-)
-
 cc_library(
     name = "matmul_perf_table_gen",
     srcs = ["matmul_perf_table_gen.cc"],
@@ -1001,7 +992,7 @@ xla_test(
     backends = [
         "h100",
         "b200",
-        "amdgpu_any",
+        AMD_GPU_ANY_BACKEND,
     ],
     tags = [
         "gpu",
@@ -1154,6 +1145,7 @@ cc_library(
         "//xla:util",
         "//xla:xla_proto_cc",
         "//xla/backends/cpu:target_machine_options",
+        "//xla/backends/gpu/autotuner:autotuner_cache",
         "//xla/hlo/builder:xla_computation",
         "//xla/hlo/ir:hlo",
         "//xla/pjrt:mlir_to_hlo",
@@ -1175,7 +1167,6 @@ cc_library(
         "//xla/service/cpu:export_hlo",
         "//xla/service/gpu:export_hlo",
         "//xla/service/gpu:gpu_symbol_repository",
-        "//xla/service/gpu/autotuning:autotuner_cache",
         "//xla/stream_executor:device_description_proto_cc",
         "//xla/stream_executor:platform",
         "//xla/stream_executor:platform_manager",
@@ -1266,6 +1257,7 @@ xla_test(
         "//xla:autotune_results_proto_cc",
         "//xla:util",
         "//xla:xla_proto_cc",
+        "//xla/backends/gpu/autotuner:autotuner_cache",
         "//xla/hlo/ir:hlo",
         "//xla/service:compiler",
         "//xla/service:hlo_module_config",
@@ -1274,7 +1266,6 @@ xla_test(
         "//xla/service:xla_compile_result_proto_cc",
         "//xla/service:xla_compile_result_proto_cc_impl",
         "//xla/service/gpu:gpu_symbol_repository",
-        "//xla/service/gpu/autotuning:autotuner_cache",
         "//xla/stream_executor:device_description_proto_cc",
         "//xla/tests:hlo_pjrt_test_base",
         "//xla/tests:xla_internal_test_main",  # fixdeps: keep

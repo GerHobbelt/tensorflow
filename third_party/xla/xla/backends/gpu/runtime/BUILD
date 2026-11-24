@@ -509,10 +509,12 @@ xla_test(
         ":thunk",
         ":thunk_executor",
         ":thunk_id",
+        ":thunk_proto_cc",
         ":thunk_test_utils",
         "//xla:debug_options_flags",
         "//xla:executable_run_options",
         "//xla:shape_util",
+        "//xla:xla_data_proto_cc",
         "//xla/service:buffer_assignment",
         "//xla/service:hlo_proto_cc",
         "//xla/service:platform_util",
@@ -532,6 +534,7 @@ xla_test(
         "//xla/stream_executor:stream_executor_h",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
@@ -1207,7 +1210,6 @@ xla_test(
         "//xla/service:buffer_assignment",
         "//xla/service:executable",
         "//xla/service:hlo_module_config",
-        "//xla/service:hlo_proto_cc",
         "//xla/service:platform_util",
         "//xla/service:shaped_slice",
         "//xla/service/gpu:buffer_allocations",
@@ -3772,10 +3774,16 @@ xla_cc_test(
 
 cc_library(
     name = "execution_stream_id",
+    srcs = ["execution_stream_id.cc"],
     hdrs = ["execution_stream_id.h"],
     deps = [
+        "//xla:side_effect_util",
         "//xla/tsl/lib/gtl:int_type",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/strings:string_view",
     ],
 )
 
@@ -3785,6 +3793,8 @@ xla_cc_test(
     deps = [
         ":execution_stream_id",
         "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest_main",
     ],
@@ -6142,6 +6152,7 @@ cc_library(
     compatible_with = get_compatible_with_portable(),
     visibility = ["//visibility:public"],
     deps = [
+        ":ffi_kernel_registry",
         "//xla:util",
         "//xla/ffi",
         "//xla/ffi:ffi_interop",
@@ -6154,16 +6165,12 @@ cc_library(
         "//xla/stream_executor:launch_dim",
         "//xla/stream_executor:stream_executor_h",
         "@com_google_absl//absl/container:flat_hash_map",
-        "@com_google_absl//absl/debugging:symbolize",
         "@com_google_absl//absl/functional:overload",
         "@com_google_absl//absl/log",
-        "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/strings:string_view",
-        "@com_google_absl//absl/types:span",
-        "@tsl//tsl/platform:platform_port",
     ],
 )
 

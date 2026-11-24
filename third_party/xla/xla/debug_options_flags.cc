@@ -306,7 +306,9 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_graph_min_graph_size(5);
   opts.set_xla_gpu_command_buffer_scheduling_mode(DebugOptions::LHS);
   opts.set_xla_gpu_command_buffer_unroll_loops(false);
-  opts.set_xla_gpu_command_buffer_keep_collectives_out_of_outputs(false);
+  // `xla_gpu_command_buffer_keep_collectives_out_of_outputs` is left unset on
+  // purpose: unset means automatic (see the flag description), and an explicit
+  // value always takes priority.
   opts.set_xla_cmd_buffer_trace_cache_size(16);
 
   // Despite the name, fast min/max on GPUs does not seem to be any faster, and
@@ -411,6 +413,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_experimental_gemm_fusion_v2(true);
   opts.set_xla_gpu_verify_triton_fusion_numerics(false);
   opts.set_xla_gpu_experimental_cost_model_gemm_tiling_default(false);
+  opts.set_xla_gpu_experimental_triton_ragged_dot(false);
 
   // Moving reduce-scatter out of while loops can increase memory footprint, so
   // turning it off by default.
@@ -2988,11 +2991,13 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
             &DebugOptions::
                 set_xla_gpu_command_buffer_keep_collectives_out_of_outputs),
         debug_options->xla_gpu_command_buffer_keep_collectives_out_of_outputs(),
-        "With COLLECTIVES in xla_gpu_enable_command_buffer and the SKIP_TEMP "
-        "or SKIP_PROFILED update mode, keeps buffers of collectives that may "
-        "be recorded into command buffers out of output allocations, so the "
-        "collectives are not re-recorded on every execution. Costs temp "
-        "memory."));
+        "Keeps buffers of collectives that may be recorded into command "
+        "buffers out of output allocations, so the collectives are not "
+        "re-recorded on every execution. Costs temp memory. Default: auto. "
+        "When not set, it is enabled if COLLECTIVES is in "
+        "xla_gpu_enable_command_buffer and the update mode is SKIP_TEMP or "
+        "SKIP_PROFILED, and disabled otherwise. An explicit value always "
+        "takes priority in every configuration."));
     flag_list->push_back(tsl::Flag("xla_gpu_copy_insertion_use_region_analysis",
                                    noop_flag_setter<bool>, false,
                                    "[Deprecated, do not use]."));
@@ -4238,6 +4243,15 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         debug_options->xla_gpu_experimental_enable_reduction_dimension_tiling(),
         "If true, the block-level (Triton) tiling search also enumerates tile "
         "sizes for reduction dimensions."));
+
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_experimental_triton_ragged_dot",
+        bool_setter_for(
+            &DebugOptions::set_xla_gpu_experimental_triton_ragged_dot),
+        debug_options->xla_gpu_experimental_triton_ragged_dot(),
+        "If true, lower supported kRaggedDot ops not handled by cuDNN or "
+        "hipBLASLt through the experimental Triton (XTile) backend instead of "
+        "expanding them to dense dots."));
 
     auto setter_for_xla_gpu_detect_nan =
         [debug_options, detection_mode](const std::string& value) {

@@ -1,7 +1,12 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:lit.bzl", "enforce_glob", "lit_test_suite")
 load("//xla:xla.default.bzl", "xla_cc_test")
-load("//xla/tests:build_defs.bzl", "xla_test")
+load(
+    "//xla/tests:build_defs.bzl",
+    "AMD_GPU_ANY_BACKEND",
+    "NVIDIA_GPU_ANY_BACKEND",
+    "xla_test",
+)
 load("//xla/tsl:tsl.bzl", "if_oss")
 load("//xla/tsl/platform:build_config_root.bzl", "if_static")
 
@@ -1171,8 +1176,8 @@ xla_test(
     },
     backends = [
         "a100",
-        "amdgpu_any",
-    ] + if_oss(["nvgpu_any"]),
+        AMD_GPU_ANY_BACKEND,
+    ] + if_oss([NVIDIA_GPU_ANY_BACKEND]),
     shard_count = 10,
     deps = [
         ":cudnn_fused_conv_rewriter_test_common",
@@ -1185,7 +1190,7 @@ xla_test(
     args = ["--xla_gpu_autotune_level=0"],
     backends = [
         "a100",
-        "amdgpu_any",
+        AMD_GPU_ANY_BACKEND,
     ],
     #fail_if_no_test_linked = False,  # NOLINT=Only tests AMD GPUs.
     #fail_if_no_test_selected = False,  # NOLINT=Only tests AMD GPUs.
@@ -1680,7 +1685,7 @@ xla_test(
         "p100",
         "v100",
         "b200",
-        "amdgpu_any",
+        AMD_GPU_ANY_BACKEND,
     ],
     deps =
         [
@@ -2121,6 +2126,7 @@ cc_library(
         "//xla:side_effect_util",
         "//xla:util",
         "//xla:xla_data_proto_cc",
+        "//xla/backends/gpu/runtime:execution_stream_id",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/pass:hlo_pass",
         "//xla/service:collective_ops_utils",
@@ -2130,8 +2136,10 @@ cc_library(
         "//xla/tsl/platform:statusor",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:string_view",
     ],
 )
@@ -2149,7 +2157,10 @@ xla_cc_test(
         "//xla/hlo/testlib:hlo_hardware_independent_test_base",
         "//xla/hlo/testlib:verified_hlo_module",
         "//xla/service/gpu:backend_configs_cc",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:string_view",
         "@com_google_googletest//:gtest_main",
     ],
@@ -2353,11 +2364,13 @@ cc_library(
         "//xla:util",
         "//xla:xla_data_proto_cc",
         "//xla:xla_proto_cc",
+        "//xla/codegen/xtile:xtile_config_proto_cc",
         "//xla/hlo/evaluator:hlo_evaluator",
         "//xla/hlo/ir:dfs_hlo_visitor_with_default",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/pass:hlo_pass",
         "//xla/service:algorithm_util",
+        "//xla/service:decision",
         "//xla/service:hlo_creation_utils",
         "//xla/service:matmul_indexing_utils",
         "//xla/service:pattern_matcher",
@@ -2368,6 +2381,7 @@ cc_library(
         "//xla/service/gpu:matmul_utils",
         "//xla/stream_executor:blas",
         "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
         "//xla/stream_executor:semantic_version",
         "//xla/stream_executor/cuda:cuda_compute_capability",
         "//xla/stream_executor/gpu:gpu_blas_lt",
@@ -2377,6 +2391,7 @@ cc_library(
         "//xla/tsl/protobuf:dnn_proto_cc",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/container:inlined_vector",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
@@ -2694,6 +2709,7 @@ cc_library(
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/types:span",
         "@llvm-project//mlir:IR",
     ],
 )
@@ -2719,6 +2735,7 @@ xla_cc_test(
         "//xla/service/gpu:gpu_fusible",
         "//xla/service/gpu:hlo_fusion_analysis",
         "//xla/stream_executor:device_description",
+        "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest_main",
@@ -3420,8 +3437,8 @@ cc_library(
         "//xla:xla_data_proto_cc",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/transforms/expanders:op_expander_pass",
+        "//xla/hlo/transforms/expanders:scatter_utils",
         "//xla/service:hlo_creation_utils",
-        "//xla/service:scatter_utils",
         "//xla/tsl/platform:statusor",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/container:flat_hash_set",
@@ -3464,8 +3481,8 @@ cc_library(
         "//xla/hlo/ir:dfs_hlo_visitor_with_default",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/pass:hlo_pass",
+        "//xla/hlo/transforms/expanders:scatter_simplifier",
         "//xla/service:hlo_creation_utils",
-        "//xla/service:scatter_simplifier",
         "//xla/tsl/platform:errors",
         "//xla/tsl/platform:statusor",
         "@com_google_absl//absl/algorithm:container",
@@ -3487,7 +3504,7 @@ cc_library(
     deps = [
         "//xla:shape_util",
         "//xla/hlo/ir:hlo",
-        "//xla/service:scatter_expander",
+        "//xla/hlo/transforms/expanders:scatter_expander",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/strings:string_view",
     ],
@@ -4219,7 +4236,7 @@ xla_test(
         "a100",
         "h100",
         "b200",
-        "amdgpu_any",
+        AMD_GPU_ANY_BACKEND,
     ],
     deps = [
         ":triton_fusion_numerics_verifier",
@@ -4807,6 +4824,7 @@ cc_library(
         "//xla/backends/autotuner:profiler",
         "//xla/backends/autotuner:tiered_cache",
         "//xla/backends/gpu/autotuner:factory",
+        "//xla/backends/gpu/autotuner:gpu_default_backend_policy",
         "//xla/backends/gpu/autotuner:gpu_profiler",
         "//xla/backends/gpu/autotuner:legacy_cache",
         "//xla/backends/gpu/codegen/triton:support",
@@ -4821,7 +4839,6 @@ cc_library(
         "//xla/service/gpu:cublas_cudnn",
         "//xla/service/gpu:ir_emission_utils",
         "//xla/service/gpu:mlir_context_pool",
-        "//xla/service/gpu/autotuning:gpu_default_backend_policy",
         "//xla/stream_executor:device_address_allocator",
         "//xla/stream_executor:device_description",
         "//xla/stream_executor:platform_id",
@@ -4863,6 +4880,7 @@ xla_test(
         "//xla/backends/autotuner:config_assigner",
         "//xla/backends/autotuner:in_memory_store",
         "//xla/backends/autotuner:profiler",
+        "//xla/backends/gpu/autotuner:autotuner_cache",
         "//xla/backends/gpu/autotuner:block_level_emitter",
         "//xla/backends/gpu/autotuner:cublaslt",
         "//xla/backends/gpu/autotuner:cudnn",
@@ -4879,7 +4897,6 @@ xla_test(
         "//xla/service/gpu:ir_emission_utils",
         "//xla/service/gpu:mlir_context_pool",
         "//xla/service/gpu:nvptx_compiler_impl",
-        "//xla/service/gpu/autotuning:autotuner_cache",
         "//xla/stream_executor:device_address_allocator",
         "//xla/stream_executor:device_description",
         "//xla/stream_executor:platform_manager",

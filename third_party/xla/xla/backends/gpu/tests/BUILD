@@ -7,7 +7,12 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:lit.bzl", "enforce_glob", "lit_test_suite_for_gpus")
 load("//xla:xla.default.bzl", "xla_cc_test")
-load("//xla/tests:build_defs.bzl", "xla_test")
+load(
+    "//xla/tests:build_defs.bzl",
+    "AMD_GPU_ANY_BACKEND",
+    "NVIDIA_GPU_ANY_BACKEND",
+    "xla_test",
+)
 load("//xla/tsl:tsl.bzl", "if_google", "if_oss")
 load("//xla/tsl:tsl.default.bzl", "filegroup")
 load(
@@ -165,6 +170,27 @@ xla_test(
         "//xla/tests:hlo_pjrt_interpreter_reference_mixin",
         "//xla/tests:hlo_pjrt_test_base",
         "//xla/tests:literal_test_util",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+xla_test(
+    name = "locality_domain_compute_test",
+    srcs = ["locality_domain_compute_test.cc"],
+    backends = ["gpu"],
+    deps = [
+        "//xla:error_spec",
+        "//xla:side_effect_util",
+        "//xla/hlo/ir:hlo",
+        "//xla/service:platform_util",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:platform",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/tests:hlo_interpreter_reference_mixin",
+        "//xla/tests:hlo_test_base",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
         "@com_google_googletest//:gtest_main",
     ],
 )
@@ -443,7 +469,7 @@ xla_test(
         "h100",
         "v100",
         "b200",
-        "amdgpu_any",
+        AMD_GPU_ANY_BACKEND,
     ],
     deps = [
         ":gpu_pjrt_codegen_test",
@@ -710,9 +736,9 @@ xla_test(
         "a100",
         "h100",
         "b200",
-        "amdgpu_any",
+        AMD_GPU_ANY_BACKEND,
     ] + if_oss([
-        "nvgpu_any",
+        NVIDIA_GPU_ANY_BACKEND,
     ]),
     deps = [
         ":hlo_pjrt_gpu_test_base",
@@ -935,9 +961,9 @@ xla_test(
     backends = [
         "a100",
         "b200",
-        "amdgpu_any",
+        AMD_GPU_ANY_BACKEND,
     ] + if_oss([
-        "nvgpu_any",
+        NVIDIA_GPU_ANY_BACKEND,
     ]),
     deps = [
         "//xla:error_spec",
@@ -1024,7 +1050,7 @@ xla_test(
         "a100",
         "h100",
         "b200",
-        "amdgpu_any",
+        AMD_GPU_ANY_BACKEND,
     ],
     shard_count = 2,
     deps = [
@@ -1075,7 +1101,7 @@ xla_test(
     backends = ["gpu"],
     # Data dependency must be declared for the cache.
     data = ["test_autotune_cache.textproto"],
-    env = {"XLA_FLAGS": "--xla_gpu_load_autotune_results_from=" +
+    env = {"XLA_FLAGS": "--xla_load_autotune_cache_from=" +
                         "$(execpath test_autotune_cache.textproto)"},
     deps = [
         ":simple_optimization_test",
@@ -1086,7 +1112,7 @@ xla_test(
 # This shows that tests can load an autotune cache using the TEST_WORKSPACE prefix.
 #
 # This also works from the command line, by specifying this arguments:
-# --test_env=XLA_FLAGS=--xla_gpu_load_autotune_results_from=TEST_WORKSPACE/my/package/autotune_results_test.textproto.
+# --test_env=XLA_FLAGS=--xla_load_autotune_cache_from=TEST_WORKSPACE/my/package/autotune_results_test.textproto.
 #
 # If the GPU used for running the test is different from the one in the cache, then the cache will
 # be loaded, but not used.
@@ -1096,7 +1122,7 @@ xla_test(
     backends = ["gpu"],
     # Data dependency must be declared for the cache.
     data = ["test_autotune_cache.textproto"],
-    env = {"XLA_FLAGS": "--xla_gpu_load_autotune_results_from=TEST_WORKSPACE/" +
+    env = {"XLA_FLAGS": "--xla_load_autotune_cache_from=TEST_WORKSPACE/" +
                         package_name() +
                         "/test_autotune_cache.textproto"},
     deps = [
@@ -1108,13 +1134,13 @@ xla_test(
 # This shows that tests can dump an autotune cache into their output directory.
 #
 # This also works from the command line, by specifying these arguments:
-# --test_env=XLA_FLAGS=--xla_gpu_dump_autotune_results_to=TEST_UNDECLARED_OUTPUTS_DIR/autotune_cache.textproto
+# --test_env=XLA_FLAGS=--xla_dump_autotune_cache_to=TEST_UNDECLARED_OUTPUTS_DIR/autotune_cache.textproto
 # --test_sharding_strategy=disabled
 xla_test(
     name = "dump_autotune_results_to_test_outputs_test",
     srcs = [],
     backends = ["gpu"],
-    env = {"XLA_FLAGS": "--xla_gpu_dump_autotune_results_to=" +
+    env = {"XLA_FLAGS": "--xla_dump_autotune_cache_to=" +
                         "TEST_UNDECLARED_OUTPUTS_DIR/autotune_cache.textproto"},
     # Sharding must be disabled to correctly dump the autotune cache for all test.
     shard_count = 1,

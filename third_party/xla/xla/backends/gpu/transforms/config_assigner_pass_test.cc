@@ -41,6 +41,7 @@ limitations under the License.
 #include "xla/backends/autotuner/config_assigner.h"
 #include "xla/backends/autotuner/in_memory_store.h"
 #include "xla/backends/autotuner/profiler.h"
+#include "xla/backends/gpu/autotuner/autotuner_cache.h"
 #include "xla/backends/gpu/autotuner/block_level_emitter.h"
 #include "xla/backends/gpu/autotuner/cublaslt.h"
 #include "xla/backends/gpu/autotuner/cudnn.h"
@@ -53,7 +54,6 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
 #include "xla/service/gpu/alias_info.h"
-#include "xla/service/gpu/autotuning/autotuner_cache.h"
 #include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/service/gpu/gpu_compiler.h"
 #include "xla/service/gpu/ir_emission_utils.h"
@@ -598,6 +598,28 @@ TEST_F(AutotuneCacheFlagsTest, AutotuneCacheModeTakesPrecedence) {
               absl_testing::IsOkAndHolds(true));
 
   EXPECT_THAT(CacheDirContents(cache_dir),
+              absl_testing::IsOkAndHolds(IsEmpty()));
+}
+
+TEST_F(AutotuneCacheFlagsTest, AutotuneCacheDirTakesPrecedence) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(kCublasCustomCallHlo));
+  ASSERT_OK_AND_ASSIGN(std::string cache_dir,
+                       MakeEmptyCacheDir("autotune_cache_dir_precedence"));
+  ASSERT_OK_AND_ASSIGN(
+      std::string deprecated_cache_dir,
+      MakeEmptyCacheDir("deprecated_autotune_cache_dir_precedence"));
+  DebugOptions& debug_options =
+      module->mutable_config().mutable_debug_options();
+  debug_options.set_xla_gpu_per_fusion_autotune_cache_dir(deprecated_cache_dir);
+  debug_options.set_xla_autotune_cache_dir(cache_dir);
+
+  EXPECT_THAT(RunCublasLtConfigAssigner(module.get()),
+              absl_testing::IsOkAndHolds(true));
+
+  EXPECT_THAT(CacheDirContents(cache_dir),
+              absl_testing::IsOkAndHolds(Not(IsEmpty())));
+  EXPECT_THAT(CacheDirContents(deprecated_cache_dir),
               absl_testing::IsOkAndHolds(IsEmpty()));
 }
 
