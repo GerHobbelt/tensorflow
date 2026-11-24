@@ -35,6 +35,7 @@ limitations under the License.
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Casting.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
@@ -118,11 +119,6 @@ GetLayoutFromAtomExecutable(
     ifrt::CallLoadedExecutableOp call_op, AtomLayoutDirection direction,
     int index) {
   LoadedExecutableOp loaded_executable_op = call_op.getCalleeOp(symbol_table);
-  if (loaded_executable_op == nullptr) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Could not find LoadedExecutableOp `%s`",
-                        call_op.getCallee().getRootReference().str()));
-  }
   std::string atom_program_name = loaded_executable_op.getSymName().str();
   const LoadedExecutable* loaded_atom_executable = nullptr;
   const Executable* compiled_atom_executable = nullptr;
@@ -197,8 +193,10 @@ absl::StatusOr<bool> CanPropagateLayoutAcrossCopyArrays(
   if (src_device->PlatformName() != dst_device->PlatformName()) {
     return false;
   }
-  if (input_type.MemoryKind().value() == xla::UnpinnedHostMemorySpace::kKind ||
-      output_type.MemoryKind().value() == xla::UnpinnedHostMemorySpace::kKind) {
+  if (absl::string_view(input_type.getMemoryKindAttr().getValue()) ==
+          xla::UnpinnedHostMemorySpace::kKind ||
+      absl::string_view(output_type.getMemoryKindAttr().getValue()) ==
+          xla::UnpinnedHostMemorySpace::kKind) {
     return false;
   }
   return true;
@@ -318,11 +316,6 @@ absl::Status ValidateMainFunctionOps(
     }
     if (auto call_op = mlir::dyn_cast<CallLoadedExecutableOp>(op)) {
       LoadedExecutableOp loaded_exec_op = call_op.getCalleeOp(symbol_table);
-      if (loaded_exec_op == nullptr) {
-        return absl::InvalidArgumentError(
-            absl::StrFormat("Could not find LoadedExecutableOp `%s`",
-                            call_op.getCallee().getRootReference().str()));
-      }
       absl::string_view atom_name = loaded_exec_op.getSymName();
       const bool has_bound_or_compiled =
           bound_executables.contains(atom_name) ||
