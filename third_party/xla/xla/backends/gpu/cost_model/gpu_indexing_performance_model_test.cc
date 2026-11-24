@@ -72,7 +72,7 @@ namespace xla {
 namespace gpu {
 namespace {
 
-namespace dot_model = ::xla::gpu::gpu_dot_fusion_cost_model::detail;
+namespace dot_model = ::xla::gpu::gpu_dot_fusion_cost_model;
 
 using ::testing::Contains;
 using ::testing::Each;
@@ -124,6 +124,17 @@ class GpuIndexingPerformanceModelTest : public HloHardwareIndependentTestBase {
         TiledHloComputation::Tile(fusion_adaptor, std::move(tiling_space)));
     return GpuPerformanceModelWithIndexingAnalysis::EstimateNumWarps(
         fusion_adaptor, tiled_hlo_computation);
+  }
+
+  absl::StatusOr<EstimateRunTimeData> EstimateRunTimeOnH100(
+      const HloFusionAdaptor& fusion_adaptor,
+      const BlockLevelParameters& params) {
+    se::DeviceDescription h100_info = TestGpuDeviceInfo::H100SXMDeviceInfo();
+    HloFusionAnalysisCache cache(h100_info);
+    GpuPerformanceModelWithIndexingAnalysis h100_model(
+        &h100_info, &cache, HloCostAnalysis::DefaultShapeSize, &mlir_context_,
+        /*enable_same_shape_multi_output_fusion=*/false, &mlir_context_pool_);
+    return h100_model.EstimateRunTimeForTiledFusion(fusion_adaptor, params);
   }
 };
 
@@ -212,11 +223,9 @@ ENTRY e {
 
   ASSERT_OK_AND_ASSIGN(
       const auto expected_compute_and_flops,
-      gpu_dot_fusion_cost_model::detail::
-          CalculateComputeTimeWithTileAndWaveQuantization(
-              gpu_dot_fusion_cost_model::detail::DotProblemInfo(*dot_instr),
-              gpu_dot_fusion_cost_model::detail::DotTileSize{128, 128},
-              device_info_));
+      dot_model::CalculateComputeTimeWithTileAndWaveQuantization(
+          dot_model::DotProblemInfo(*dot_instr),
+          dot_model::DotTileSize{128, 128}, device_info_));
 
   // For num_stages=1, exec_time is sequentially added: compute + mem + write.
   // We expect it to be significantly larger than just compute_time.
@@ -258,15 +267,12 @@ ENTRY e {
 
   ASSERT_OK_AND_ASSIGN(
       const auto expected_compute_and_flops,
-      gpu_dot_fusion_cost_model::detail::
-          CalculateComputeTimeWithTileAndWaveQuantization(
-              gpu_dot_fusion_cost_model::detail::DotProblemInfo(*dot_instr),
-              gpu_dot_fusion_cost_model::detail::DotTileSize{128, 128},
-              device_info_));
+      dot_model::CalculateComputeTimeWithTileAndWaveQuantization(
+          dot_model::DotProblemInfo(*dot_instr),
+          dot_model::DotTileSize{128, 128}, device_info_));
 
   const absl::Duration expected_time =
-      expected_compute_and_flops.compute_time +
-      gpu_dot_fusion_cost_model::detail::kLoopLatencyTax;
+      expected_compute_and_flops.compute_time + dot_model::kLoopLatencyTax;
   // For pipelined loops, execution time is bounded by the dominant cost
   // (compute in this case). We allow up to 10% overhead.
   EXPECT_GE(runtime.exec_time, expected_time);
@@ -302,17 +308,151 @@ ENTRY e {
 
   const int64_t approx_total_bytes = 2 /*BF16*/ * (4096 + 4 * 2) * 4096;
   const float approx_hbm_bandwidth =
-      gpu_dot_fusion_cost_model::detail::GetEffectiveHbmBandwidth(
-          approx_total_bytes, device_info_);
+      dot_model::GetEffectiveHbmBandwidth(approx_total_bytes, device_info_);
   const absl::Duration approx_hbm_time =
       absl::Seconds(1.0f * approx_total_bytes / approx_hbm_bandwidth) +
-      gpu_dot_fusion_cost_model::detail::kLoopLatencyTax;
+      dot_model::kLoopLatencyTax;
 
   // For pipelined loops, execution time is bounded by the dominant cost (memory
   // in this case), but imperfect overlap or pipeline setup/teardown costs may
   // slightly increase it. We allow up to 10% overhead.
   EXPECT_GE(runtime.exec_time, approx_hbm_time);
   EXPECT_LE(runtime.exec_time, approx_hbm_time * 1.1);
+}
+
+TEST_F(GpuIndexingPerformanceModelTest,
+       TritonGemmDifferentContractingDimsHaveSameRuntime) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"(
+HloModule m
+dot_1_0 {
+  p0 = bf16[8192,1024] parameter(0)
+  p1 = bf16[1024,4096] parameter(1)
+  ROOT r = bf16[8192,4096] dot(p0, p1),
+    lhs_contracting_dims={1}, rhs_contracting_dims={0},
+    algorithm=dot_bf16_bf16_bf16, backend_config={"sizes":["32"]}
+}
+dot_0_1 {
+  p0 = bf16[1024,8192]{0,1} parameter(0)
+  p1 = bf16[4096,1024]{0,1} parameter(1)
+  ROOT r = bf16[8192,4096] dot(p0, p1),
+    lhs_contracting_dims={0}, rhs_contracting_dims={1},
+    algorithm=dot_bf16_bf16_bf16, backend_config={"sizes":["32"]}
+}
+ENTRY main {
+  p0 = bf16[8192,1024] parameter(0)
+  p1 = bf16[1024,4096] parameter(1)
+  p2 = bf16[1024,8192]{0,1} parameter(2)
+  p3 = bf16[4096,1024]{0,1} parameter(3)
+  f0 = bf16[8192,4096] fusion(p0, p1), kind=kCustom, calls=dot_1_0
+  ROOT f1 = bf16[8192,4096] fusion(p2, p3), kind=kCustom, calls=dot_0_1
+})"));
+  BlockLevelParameters block_params{/*output_tile_sizes=*/{{128, 128}},
+                                    /*num_warps=*/4,
+                                    /*num_ctas=*/1,
+                                    /*num_stages=*/1};
+  ASSERT_OK_AND_ASSIGN(EstimateRunTimeData runtime_1_0,
+                       indexing_cost_model_.EstimateRunTimeForTiledFusion(
+                           *HloFusionAdaptor::ForComputation(
+                               module->GetComputationWithName("dot_1_0")),
+                           block_params));
+  ASSERT_OK_AND_ASSIGN(EstimateRunTimeData runtime_0_1,
+                       indexing_cost_model_.EstimateRunTimeForTiledFusion(
+                           *HloFusionAdaptor::ForComputation(
+                               module->GetComputationWithName("dot_0_1")),
+                           block_params));
+  EXPECT_FALSE(runtime_1_0.IsInfinite());
+  EXPECT_GT(runtime_1_0.exec_time, absl::ZeroDuration());
+  EXPECT_EQ(runtime_1_0.exec_time, runtime_0_1.exec_time);
+}
+
+TEST_F(GpuIndexingPerformanceModelTest, TritonGemm3DAnd4DIsSupported) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"(
+HloModule m
+dot_3d {
+  p0 = bf16[16,1024,2048] parameter(0)
+  p1 = bf16[16,2048,1024] parameter(1)
+  ROOT r = bf16[16,1024,1024] dot(p0, p1),
+    lhs_batch_dims={0}, rhs_batch_dims={0},
+    lhs_contracting_dims={2}, rhs_contracting_dims={1},
+    algorithm=dot_bf16_bf16_bf16, backend_config={"sizes":["32"]}
+}
+dot_4d {
+  p0 = bf16[2,8,1024,2048] parameter(0)
+  p1 = bf16[2,8,2048,1024] parameter(1)
+  ROOT r = bf16[2,8,1024,1024] dot(p0, p1),
+    lhs_batch_dims={0,1}, rhs_batch_dims={0,1},
+    lhs_contracting_dims={3}, rhs_contracting_dims={2},
+    algorithm=dot_bf16_bf16_bf16, backend_config={"sizes":["32"]}
+}
+ENTRY main {
+  p0 = bf16[16,1024,2048] parameter(0)
+  p1 = bf16[16,2048,1024] parameter(1)
+  p2 = bf16[2,8,1024,2048] parameter(2)
+  p3 = bf16[2,8,2048,1024] parameter(3)
+  f0 = bf16[16,1024,1024] fusion(p0, p1), kind=kCustom, calls=dot_3d
+  ROOT f1 = bf16[2,8,1024,1024] fusion(p2, p3), kind=kCustom, calls=dot_4d
+})"));
+  ASSERT_OK_AND_ASSIGN(
+      EstimateRunTimeData runtime_3d,
+      indexing_cost_model_.EstimateRunTimeForTiledFusion(
+          *HloFusionAdaptor::ForComputation(
+              module->GetComputationWithName("dot_3d")),
+          BlockLevelParameters{/*output_tile_sizes=*/{{1, 128, 128}},
+                               /*num_warps=*/4,
+                               /*num_ctas=*/1,
+                               /*num_stages=*/1}));
+  ASSERT_OK_AND_ASSIGN(
+      EstimateRunTimeData runtime_4d,
+      indexing_cost_model_.EstimateRunTimeForTiledFusion(
+          *HloFusionAdaptor::ForComputation(
+              module->GetComputationWithName("dot_4d")),
+          BlockLevelParameters{/*output_tile_sizes=*/{{1, 1, 128, 128}},
+                               /*num_warps=*/4,
+                               /*num_ctas=*/1,
+                               /*num_stages=*/1}));
+  EXPECT_FALSE(runtime_3d.IsInfinite());
+  EXPECT_GT(runtime_3d.exec_time, absl::ZeroDuration());
+  EXPECT_EQ(runtime_3d.exec_time, runtime_4d.exec_time);
+}
+
+TEST_F(GpuIndexingPerformanceModelTest, TritonGemmComputeBoundA100Bf16) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"(
+HloModule m
+triton_dot {
+  p0 = bf16[8192,8192] parameter(0)
+  p1 = bf16[8192,8192] parameter(1)
+  ROOT dot = bf16[8192,8192] dot(p0, p1),
+    lhs_contracting_dims={1}, rhs_contracting_dims={0},
+    algorithm=dot_bf16_bf16_bf16, backend_config={"sizes":["32"]}
+}
+ENTRY e {
+  p0 = bf16[8192,8192] parameter(0)
+  p1 = bf16[8192,8192] parameter(1)
+  ROOT _ = bf16[8192,8192] fusion(p0, p1), kind=kCustom, calls=triton_dot,
+    backend_config={"fusion_backend_config": {"kind": "__triton_nested_gemm_fusion", "block_level_fusion_config":{"output_tiles":[{"sizes":["128", "128"]}],"num_warps":"4","num_stages":"3","num_ctas":"1"}}}
+})"));
+  se::DeviceDescription dda100 = TestGpuDeviceInfo::A100SXMDeviceInfo();
+  HloFusionAnalysisCache a100_cache(dda100);
+  GpuPerformanceModelWithIndexingAnalysis a100_model(
+      &dda100, &a100_cache, HloCostAnalysis::DefaultShapeSize, &mlir_context_,
+      /*enable_same_shape_multi_output_fusion=*/false, &mlir_context_pool_);
+
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  ASSERT_OK_AND_ASSIGN(EstimateRunTimeData runtime_a100,
+                       a100_model.EstimateRunTimeForTriton(root, nullptr));
+  const auto* dot_instr =
+      Cast<HloDotInstruction>(root->fused_expression_root());
+  ASSERT_OK_AND_ASSIGN(
+      dot_model::ComputeAndFlops expected_compute_and_flops_a100,
+      dot_model::CalculateComputeTimeWithTileAndWaveQuantization(
+          dot_model::DotProblemInfo(*dot_instr),
+          dot_model::DotTileSize{128, 128}, dda100));
+  absl::Duration expected_time =
+      expected_compute_and_flops_a100.compute_time + dot_model::kLoopLatencyTax;
+  EXPECT_EQ(runtime_a100.compute_time,
+            expected_compute_and_flops_a100.compute_time);
+  EXPECT_GE(runtime_a100.exec_time, expected_time);
+  EXPECT_LE(runtime_a100.exec_time, expected_time * 1.25);
 }
 
 TEST_F(GpuIndexingPerformanceModelTest,
@@ -1528,6 +1668,73 @@ TEST_F(GpuIndexingPerformanceModelTest,
   EXPECT_EQ(result.compute_time,
             uninflated_dot.compute_time *
                 (static_cast<double>(kLaunchedBlocks) / kDotGridBlocks));
+}
+
+TEST_F(GpuIndexingPerformanceModelTest,
+       EstimateRunTimeForTiledFusion_PipelinedOddMinorDotOperand) {
+  auto estimate = [&](int64_t block_k) -> absl::StatusOr<EstimateRunTimeData> {
+    ABSL_ASSIGN_OR_RETURN(std::unique_ptr<VerifiedHloModule> module,
+                     ParseAndReturnVerifiedModule(absl::Substitute(R"hlo(
+HloModule m
+ENTRY main {
+  p0 = f32[2051, 256]{1,0} parameter(0)
+  p1 = f32[4096, 2051]{1,0} parameter(1)
+  ROOT d = f32[256, 4096]{1,0} dot(p0, p1), lhs_contracting_dims={0},
+    rhs_contracting_dims={1}, backend_config={sizes:[$0]}
+})hlo",
+                                                                   block_k)));
+    return EstimateRunTimeOnH100(
+        *HloFusionAdaptor::ForInstruction(
+            module->entry_computation()->root_instruction()),
+        BlockLevelParameters{/*output_tile_sizes=*/{{16, 32}},
+                             /*num_warps=*/2,
+                             /*num_ctas=*/1,
+                             /*num_stages=*/3});
+  };
+
+  // When the contiguous tile dimension fits within the thread count, the odd
+  // dimension extent forces scalar loads that cause shared-memory bank
+  // conflicts.
+  ASSERT_OK_AND_ASSIGN(EstimateRunTimeData block_k_128,
+                       estimate(/*block_k=*/128));
+  ASSERT_OK_AND_ASSIGN(EstimateRunTimeData block_k_64,
+                       estimate(/*block_k=*/64));
+  EXPECT_GT(block_k_64.exec_time, 5 * block_k_128.exec_time);
+}
+
+TEST_F(GpuIndexingPerformanceModelTest,
+       EstimateRunTimeForTiledFusion_PipelinedStridedDotOperand) {
+  // A stride-2 slice along K cannot vectorize `cp.async`, causing shared-memory
+  // bank conflicts when pipelined.
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> strided_module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+HloModule m
+fused_dot {
+  p0 = f32[2048, 256]{1,0} parameter(0)
+  p1 = f32[4096, 4096]{1,0} parameter(1)
+  sliced_p1 = f32[4096, 2048]{1,0} slice(p1), slice={[0:4096:1], [0:4096:2]}
+  ROOT d = f32[256, 4096]{1,0} dot(p0, sliced_p1), lhs_contracting_dims={0},
+    rhs_contracting_dims={1}, backend_config={sizes:[64]}
+}
+ENTRY main {
+  p0 = f32[2048, 256]{1,0} parameter(0)
+  p1 = f32[4096, 4096]{1,0} parameter(1)
+  ROOT f = f32[256, 4096]{1,0} fusion(p0, p1), kind=kCustom, calls=fused_dot
+})hlo"));
+  auto estimate = [&](int num_stages) -> absl::StatusOr<EstimateRunTimeData> {
+    return EstimateRunTimeOnH100(
+        *HloFusionAdaptor::ForInstruction(
+            strided_module->entry_computation()->root_instruction()),
+        BlockLevelParameters{/*output_tile_sizes=*/{{16, 32}},
+                             /*num_warps=*/2,
+                             /*num_ctas=*/1,
+                             /*num_stages=*/num_stages});
+  };
+  ASSERT_OK_AND_ASSIGN(EstimateRunTimeData s1_strided,
+                       estimate(/*num_stages=*/1));
+  ASSERT_OK_AND_ASSIGN(EstimateRunTimeData s3_strided,
+                       estimate(/*num_stages=*/3));
+  EXPECT_GT(s3_strided.exec_time, 1.3 * s1_strided.exec_time);
 }
 
 TEST_F(GpuIndexingPerformanceModelTest,

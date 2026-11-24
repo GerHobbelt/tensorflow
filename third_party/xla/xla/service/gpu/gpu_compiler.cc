@@ -181,6 +181,7 @@ limitations under the License.
 #include "xla/hlo/pass/hlo_pass_pipeline.h"
 #include "xla/hlo/pass/hlo_pipeline.pb.h"
 #include "xla/hlo/pass/hlo_pipeline_builder.h"
+#include "xla/hlo/transforms/call_inliner.h"
 #include "xla/hlo/transforms/collectives/all_gather_broadcast_reorder.h"
 #include "xla/hlo/transforms/collectives/all_gather_remove_degenerate_dims.h"
 #include "xla/hlo/transforms/collectives/all_reduce_contiguous.h"
@@ -196,7 +197,9 @@ limitations under the License.
 #include "xla/hlo/transforms/collectives/collectives_schedule_linearizer.h"
 #include "xla/hlo/transforms/collectives/reduce_scatter_reassociate.h"
 #include "xla/hlo/transforms/collectives/while_loop_all_reduce_code_motion.h"
+#include "xla/hlo/transforms/copy_insertion.h"
 #include "xla/hlo/transforms/dot_dimension_normalizer.h"
+#include "xla/hlo/transforms/dynamic_padder.h"
 #include "xla/hlo/transforms/expanders/bitcast_dtypes_expander.h"
 #include "xla/hlo/transforms/expanders/cholesky_expander.h"
 #include "xla/hlo/transforms/expanders/comparison_expander.h"
@@ -219,6 +222,7 @@ limitations under the License.
 #include "xla/hlo/transforms/host_offload_legalize.h"
 #include "xla/hlo/transforms/host_offloader.h"
 #include "xla/hlo/transforms/host_offloading_prepare.h"
+#include "xla/hlo/transforms/layout_assignment.h"
 #include "xla/hlo/transforms/operand_upcaster.h"
 #include "xla/hlo/transforms/propagate_call_metadata.h"
 #include "xla/hlo/transforms/simplifiers/algebraic_simplifier.h"
@@ -227,6 +231,7 @@ limitations under the License.
 #include "xla/hlo/transforms/simplifiers/all_reduce_folder.h"
 #include "xla/hlo/transforms/simplifiers/broadcast_canonicalizer.h"
 #include "xla/hlo/transforms/simplifiers/conditional_canonicalizer.h"
+#include "xla/hlo/transforms/simplifiers/conditional_simplifier.h"
 #include "xla/hlo/transforms/simplifiers/convert_mover.h"
 #include "xla/hlo/transforms/simplifiers/degenerate_dimension_rewriter.h"
 #include "xla/hlo/transforms/simplifiers/dot_merger.h"
@@ -236,9 +241,11 @@ limitations under the License.
 #include "xla/hlo/transforms/simplifiers/gather_simplifier.h"
 #include "xla/hlo/transforms/simplifiers/hlo_computation_deduplicator.h"
 #include "xla/hlo/transforms/simplifiers/hlo_constant_folding.h"
+#include "xla/hlo/transforms/simplifiers/hlo_cse.h"
 #include "xla/hlo/transforms/simplifiers/hlo_dce.h"
 #include "xla/hlo/transforms/simplifiers/hlo_rematerialization.h"
 #include "xla/hlo/transforms/simplifiers/host_memory_transfer_asyncifier.h"
+#include "xla/hlo/transforms/simplifiers/layout_normalization.h"
 #include "xla/hlo/transforms/simplifiers/optimize_input_output_buffer_alias.h"
 #include "xla/hlo/transforms/simplifiers/reduce_window_resizer.h"
 #include "xla/hlo/transforms/simplifiers/reduce_window_rewriter.h"
@@ -250,7 +257,10 @@ limitations under the License.
 #include "xla/hlo/transforms/simplifiers/sub_byte_collective_normalization.h"
 #include "xla/hlo/transforms/simplifiers/sub_byte_normalization.h"
 #include "xla/hlo/transforms/simplifiers/tuple_simplifier.h"
+#include "xla/hlo/transforms/simplifiers/while_loop_constant_sinking.h"
+#include "xla/hlo/transforms/simplifiers/while_loop_simplifier.h"
 #include "xla/hlo/transforms/simplifiers/zero_sized_hlo_elimination.h"
+#include "xla/hlo/transforms/topk_rewriter.h"
 #include "xla/hlo/transforms/while_loop_trip_count_annotator.h"
 #include "xla/pjrt/distributed/key_value_store_interface.h"
 #include "xla/pjrt/proto/compile_options.pb.h"
@@ -258,13 +268,10 @@ limitations under the License.
 #include "xla/service/batchnorm_expander.h"
 #include "xla/service/buffer_assignment.h"
 #include "xla/service/buffer_value.h"
-#include "xla/service/call_inliner.h"
 #include "xla/service/collective_utils.h"
 #include "xla/service/compilation_stats.h"
 #include "xla/service/compiled_module.h"
 #include "xla/service/compiler.h"
-#include "xla/service/conditional_simplifier.h"
-#include "xla/service/copy_insertion.h"
 #include "xla/service/cpu/cpu_aot_compilation_result.h"
 #include "xla/service/cpu/executable.pb.h"
 #include "xla/service/cpu_gpu_shape_verifier.h"
@@ -273,7 +280,6 @@ limitations under the License.
 #include "xla/service/device_assignment.h"
 #include "xla/service/dump.h"
 #include "xla/service/dynamic_dimension_inference.h"
-#include "xla/service/dynamic_padder.h"
 #include "xla/service/executable.h"
 #include "xla/service/float_support.h"
 #include "xla/service/gather_expander.h"
@@ -310,13 +316,10 @@ limitations under the License.
 #include "xla/service/hlo.pb.h"
 #include "xla/service/hlo_buffer.h"
 #include "xla/service/hlo_cost_analysis.h"
-#include "xla/service/hlo_cse.h"
 #include "xla/service/hlo_module_config.h"
 #include "xla/service/hlo_value.h"
 #include "xla/service/hlo_verifier.h"
 #include "xla/service/host_offload_utils.h"
-#include "xla/service/layout_assignment.h"
-#include "xla/service/layout_normalization.h"
 #include "xla/service/llvm_ir/error_handler.h"
 #include "xla/service/llvm_ir/llvm_command_line_options.h"
 #include "xla/service/llvm_ir/llvm_util.h"
@@ -327,9 +330,6 @@ limitations under the License.
 #include "xla/service/select_and_scatter_expander.h"
 #include "xla/service/slow_operation_alarm.h"
 #include "xla/service/spmd/schedule_aware_collective_ops_cse.h"
-#include "xla/service/topk_rewriter.h"
-#include "xla/service/while_loop_constant_sinking.h"
-#include "xla/service/while_loop_simplifier.h"
 #include "xla/service/xla_transform.h"
 #include "xla/shape.h"
 #include "xla/shape_util.h"
@@ -2482,14 +2482,7 @@ absl::Status RunPostSchedulingCopyInsertion(HloModule* module,
                                             const GpuAliasInfo* alias_info) {
   // We run a separate pass of copy elision here because the sequential ordering
   // from the HLO schedule potentially allows for more copies to be eliminated.
-  constexpr int64_t kRegionBasedLiveRangeAnalysisLimit = -1;
-  const int64_t kUseRegionBasedLiveRangeAnalysis =
-      module->config()
-              .debug_options()
-              .xla_gpu_copy_insertion_use_region_analysis()
-          ? kRegionBasedLiveRangeAnalysisLimit
-          : 0;
-  CopyInsertion copy_insertion(alias_info, kUseRegionBasedLiveRangeAnalysis);
+  CopyInsertion copy_insertion(alias_info);
   ABSL_RETURN_IF_ERROR(copy_insertion.RemoveUnnecessaryCopies(module));
   ABSL_RETURN_IF_ERROR(HloDCE().Run(module).status());
 

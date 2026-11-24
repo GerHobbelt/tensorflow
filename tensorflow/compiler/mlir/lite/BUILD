@@ -78,7 +78,6 @@ td_library(
     compatible_with = get_compatible_with_portable(),
     deps = [
         "//tensorflow/compiler/mlir/lite/quantization/common/quantization_lib:quantization_td_files",
-        "//tensorflow/compiler/mlir/tensorflow:tensorflow_ops_td_files",
         "@llvm-project//mlir:FuncTdFiles",
         "@llvm-project//mlir:InferTypeOpInterfaceTdFiles",
         "@llvm-project//mlir:LoopLikeInterfaceTdFiles",
@@ -87,26 +86,43 @@ td_library(
     ],
 )
 
+# Patterns on TFLite ops only, without the TF dialect.
 td_library(
-    name = "tensorflow_lite_patterns_td_files",
+    name = "tensorflow_lite_tfl_patterns_td_files",
     srcs = [
-        "transforms/legalize_patterns.td",
-        "transforms/legalize_variables.td",
         "transforms/optimize_batch_matmul.td",
         "transforms/optimize_broadcast_like_patterns.td",
         "transforms/optimize_patterns.td",
         "transforms/post_quantize_patterns.td",
-        "transforms/prepare_patterns.td",
         "transforms/quantization/strict_quantize_patterns.td",
         "transforms/quantize_by_converter_patterns.td",
         "transforms/quantize_patterns.td",
-        "transforms/tensorlist_patterns.td",
         "utils/utils.td",
     ],
     compatible_with = get_compatible_with_portable(),
     visibility = ["//visibility:private"],
     deps = [
         ":tensorflow_lite_ops_td_files",
+        "@llvm-project//mlir:ArithOpsTdFiles",
+        "@llvm-project//mlir:FuncTdFiles",
+        "@llvm-project//mlir:OpBaseTdFiles",
+    ],
+)
+
+# Patterns that also use the TF dialect (TF -> TFLite legalization).
+td_library(
+    name = "tensorflow_lite_patterns_td_files",
+    srcs = [
+        "transforms/legalize_patterns.td",
+        "transforms/legalize_variables.td",
+        "transforms/prepare_patterns.td",
+        "transforms/tensorlist_patterns.td",
+    ],
+    compatible_with = get_compatible_with_portable(),
+    visibility = ["//visibility:private"],
+    deps = [
+        ":tensorflow_lite_ops_td_files",
+        ":tensorflow_lite_tfl_patterns_td_files",
         "//tensorflow/compiler/mlir/tensorflow:tensorflow_ops_td_files",
         "//tensorflow/compiler/mlir/tensorflow/transforms:tensorflow_optimize_td_files",
         "@llvm-project//mlir:ArithOpsTdFiles",
@@ -251,7 +267,7 @@ gentbl_cc_library(
     tbl_outs = {"transforms/generated_optimize.inc": ["-gen-rewriters"]},
     tblgen = "@llvm-project//mlir:mlir-tblgen",
     td_file = "transforms/optimize_patterns.td",
-    deps = [":tensorflow_lite_patterns_td_files"],
+    deps = [":tensorflow_lite_tfl_patterns_td_files"],
 )
 
 gentbl_cc_library(
@@ -260,7 +276,7 @@ gentbl_cc_library(
     tbl_outs = {"transforms/generated_optimize_batch_matmul.inc": ["-gen-rewriters"]},
     tblgen = "@llvm-project//mlir:mlir-tblgen",
     td_file = "transforms/optimize_batch_matmul.td",
-    deps = [":tensorflow_lite_patterns_td_files"],
+    deps = [":tensorflow_lite_tfl_patterns_td_files"],
 )
 
 gentbl_cc_library(
@@ -269,7 +285,7 @@ gentbl_cc_library(
     tbl_outs = {"transforms/generated_optimize_broadcast_like.inc": ["-gen-rewriters"]},
     tblgen = "@llvm-project//mlir:mlir-tblgen",
     td_file = "transforms/optimize_broadcast_like_patterns.td",
-    deps = [":tensorflow_lite_patterns_td_files"],
+    deps = [":tensorflow_lite_tfl_patterns_td_files"],
 )
 
 gentbl_cc_library(
@@ -278,7 +294,7 @@ gentbl_cc_library(
     tbl_outs = {"transforms/generated_quantize.inc": ["-gen-rewriters"]},
     tblgen = "@llvm-project//mlir:mlir-tblgen",
     td_file = "transforms/quantize_patterns.td",
-    deps = [":tensorflow_lite_patterns_td_files"],
+    deps = [":tensorflow_lite_tfl_patterns_td_files"],
 )
 
 gentbl_cc_library(
@@ -287,7 +303,7 @@ gentbl_cc_library(
     tbl_outs = {"transforms/quantization/generated_strict_quantize.inc": ["-gen-rewriters"]},
     tblgen = "@llvm-project//mlir:mlir-tblgen",
     td_file = "transforms/quantization/strict_quantize_patterns.td",
-    deps = [":tensorflow_lite_patterns_td_files"],
+    deps = [":tensorflow_lite_tfl_patterns_td_files"],
 )
 
 gentbl_cc_library(
@@ -296,7 +312,7 @@ gentbl_cc_library(
     tbl_outs = {"transforms/generated_quantize_by_converter.inc": ["-gen-rewriters"]},
     tblgen = "@llvm-project//mlir:mlir-tblgen",
     td_file = "transforms/quantize_by_converter_patterns.td",
-    deps = [":tensorflow_lite_patterns_td_files"],
+    deps = [":tensorflow_lite_tfl_patterns_td_files"],
 )
 
 gentbl_cc_library(
@@ -305,7 +321,7 @@ gentbl_cc_library(
     tbl_outs = {"transforms/generated_post_quantize.inc": ["-gen-rewriters"]},
     tblgen = "@llvm-project//mlir:mlir-tblgen",
     td_file = "transforms/post_quantize_patterns.td",
-    deps = [":tensorflow_lite_patterns_td_files"],
+    deps = [":tensorflow_lite_tfl_patterns_td_files"],
 )
 
 gentbl_cc_library(
@@ -346,7 +362,7 @@ gentbl_cc_library(
     tbl_outs = {"ir/tfl_canonicalize.inc": ["-gen-rewriters"]},
     tblgen = "@llvm-project//mlir:mlir-tblgen",
     td_file = "ir/tfl_canonicalize.td",
-    deps = [":tensorflow_lite_patterns_td_files"],
+    deps = [":tensorflow_lite_tfl_patterns_td_files"],
 )
 
 cc_library(
@@ -557,12 +573,14 @@ cc_library(
         "ir/tfl_ops_enums.h.inc",
         "ir/tfl_ops_interface.cc.inc",
         "ir/tfl_ops_interface.h.inc",
+        "ir/tfl_types.cc",
         "runtime_verifiers.inc",
     ],
     hdrs = [
         "ir/tfl_ops.h",
         "ir/tfl_ops_in_place_transpose.h",
         "ir/tfl_traits.h",
+        "ir/tfl_types.h",
     ],
     deps = [
         ":attribute_utils",
@@ -577,7 +595,6 @@ cc_library(
         "//tensorflow/compiler/mlir/lite/quantization/common/quantization_lib",
         "//tensorflow/compiler/mlir/lite/quantization/ir:QuantOps",
         "//tensorflow/compiler/mlir/lite/schema:schema_fbs",
-        "//tensorflow/compiler/mlir/tensorflow:tensorflow_types",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
@@ -1858,6 +1875,7 @@ gentbl_cc_library(
     compatible_with = get_compatible_with_portable(),
     tbl_outs = {
         "operator_converters.inc": ["--gen-operator-converters"],
+        "operator_readers.inc": ["--gen-operator-readers"],
         "runtime_verifiers.inc": ["--gen-runtime-verifiers"],
     },
     tblgen = ":converter-gen",
@@ -1869,28 +1887,23 @@ gentbl_cc_library(
     ],
 )
 
+# Writers of TFLite operators (MLIR -> FlatBuffer), for export-only users.
 cc_library(
-    name = "flatbuffer_tflite_operator_lib",
+    name = "flatbuffer_tflite_operator_writers",
     srcs = [
         "flatbuffer_operator.cc",
         "operator_converters.inc",
     ],
     hdrs = [
-        "flatbuffer_operator.h",
+        "flatbuffer_operator_writers.h",
     ],
     deps = [
         ":convert_type",
         ":converter_inc",
-        ":shape_and_size_utils",
         ":tensorflow_lite_ops",
-        "//tensorflow/compiler/mlir/lite/core/c:tflite_common",
         "//tensorflow/compiler/mlir/lite/schema:schema_fbs",
         "//tensorflow/compiler/mlir/lite/schema:schema_fbs_with_mutable",
         "//tensorflow/compiler/mlir/lite/schema:schema_utils",
-        "@com_google_absl//absl/container:flat_hash_map",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:statusor",
-        "@com_google_absl//absl/strings",
         "@flatbuffers",
         "@llvm-project//llvm:Analysis",
         "@llvm-project//llvm:Support",
@@ -1900,6 +1913,38 @@ cc_library(
         "@stablehlo//:stablehlo_ops",
         "@stablehlo//:vhlo_ops",
         "@stablehlo//:vhlo_types",
+    ],
+)
+
+# The full operator conversion API: the writers plus the readers of FlatBuffer
+# operator options (FlatBuffer -> MLIR attributes) used by the importer.
+cc_library(
+    name = "flatbuffer_tflite_operator_lib",
+    srcs = [
+        "flatbuffer_operator_readers.cc",
+        "operator_readers.inc",
+    ],
+    hdrs = [
+        "flatbuffer_operator.h",
+    ],
+    deps = [
+        ":convert_type",
+        ":converter_inc",
+        ":flatbuffer_tflite_operator_writers",
+        ":shape_and_size_utils",
+        ":tensorflow_lite_ops",
+        ":tf_convert_type",
+        "//tensorflow/compiler/mlir/lite/core/c:tflite_common",
+        "//tensorflow/compiler/mlir/lite/schema:schema_fbs_with_mutable",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@flatbuffers",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Support",
+        "@stablehlo//:stablehlo_ops",
+        "@stablehlo//:vhlo_ops",
     ],
 )
 
@@ -1944,6 +1989,7 @@ cc_library(
         ":stateful_ops_utils",
         ":string_utils",
         ":tensorflow_lite",
+        ":tensorflow_lite_ops",
         ":tf_convert_type",
         "//tensorflow/compiler/mlir:op_or_arg_name_mapper",
         "//tensorflow/compiler/mlir/lite/core:macros",
@@ -2062,10 +2108,24 @@ cc_library(
     deps = [
         ":tensorflow_lite_ops",
         "//tensorflow/compiler/mlir/lite/schema:schema_fbs",
-        "//tensorflow/compiler/mlir/tensorflow:tensorflow_types",
         "@llvm-project//llvm:Support",
         "@llvm-project//mlir:IR",
         "@llvm-project//mlir:Support",
+    ],
+)
+
+tf_cc_test(
+    name = "convert_type_test",
+    srcs = ["utils/convert_type_test.cc"],
+    deps = [
+        ":convert_type",
+        ":tensorflow_lite_ops",
+        ":tf_convert_type",
+        "@com_google_googletest//:gtest_main",
+        "@llvm-project//mlir:IR",
+        "//tensorflow/compiler/mlir/lite/schema:schema_fbs",
+        # Only to check the tf_type conversions.
+        "//tensorflow/core/ir/types:Dialect",
     ],
 )
 
@@ -2078,11 +2138,14 @@ cc_library(
         "utils/tf_convert_type.h",
     ],
     deps = [
+        ":convert_type",
         "//tensorflow/compiler/mlir/lite/schema:schema_fbs",
+        "//tensorflow/compiler/mlir/tensorflow:tensorflow_types",
         "//tensorflow/core:protos_all_cc",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+        "@llvm-project//mlir:IR",
     ],
 )
 
