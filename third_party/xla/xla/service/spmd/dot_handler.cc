@@ -290,20 +290,20 @@ void UpdateDDNums(DotDimensionNumbers* new_ddnums, int64_t reshaped_dim,
                   bool lhs) {
   auto update_dims =
       [&reshaped_dim](tsl::protobuf::RepeatedField<int64_t>* dims) {
-        bool add_reshaped_dim = false;
-        if (absl::c_linear_search(*dims, reshaped_dim)) {
-          add_reshaped_dim = true;
+        std::optional<int64_t> insert_pos;
+        if (auto it = absl::c_find(*dims, reshaped_dim); it != dims->end()) {
+          insert_pos = it - dims->begin();
         }
         for (int64_t& dim : *dims) {
           if (reshaped_dim <= dim) {
             dim += 1;
           }
         }
-        if (add_reshaped_dim) {
+        if (insert_pos.has_value()) {
           dims->Add(reshaped_dim);
-          // Sort the dimensions (assumes they were sorted before the addition)
-          for (int64_t i = dims->size() - 1;
-               i >= 1 && dims->at(i) < dims->at(i - 1); i--) {
+          // Contracting and batch dimensions pair by list position, so insert
+          // at the original position rather than sorting by dimension index.
+          for (int64_t i = dims->size() - 1; i > *insert_pos; --i) {
             dims->SwapElements(i - 1, i);
           }
         }
@@ -550,12 +550,13 @@ std::optional<WindowedEinsumConfig> GetWindowedEinsumConfiguration(
           PartitionedHlo(partitioned_rhs->hlo(), partitioned_rhs->base_shape(),
                          partitioned_rhs->state());
 
-      // Check if contracting dimension sharding requires lhs/rhs resharding.
-      if (RequiresTransposeSharding(lhs->sharding(), rhs->sharding(),
-                                    dims_mapping.contracting_dims) &&
-          rhs_sharding_transposed_to_match_lhs.has_value() &&
-          lhs_sharding_transposed_to_match_rhs.has_value()) {
-        if (ShapeSizeInBytes(lhs->shape()) < ShapeSizeInBytes(rhs->shape())) {
+      // Check if contracting dimension sharding requires lhs/rhs resharding due
+      // to differing dimension shard counts or device order.
+      if (rhs_sharding_transposed_to_match_lhs.has_value() &&
+          lhs_sharding_transposed_to_match_rhs.has_value() &&
+          lhs_sharding != *rhs_sharding_transposed_to_match_lhs) {
+        if (ShapeSizeInBytes(new_lhs.hlo()->shape()) <
+            ShapeSizeInBytes(new_rhs.hlo()->shape())) {
           new_lhs = new_lhs.Reshard(*rhs_sharding_transposed_to_match_lhs);
         } else {
           new_rhs = new_rhs.Reshard(*lhs_sharding_transposed_to_match_rhs);
@@ -931,11 +932,12 @@ absl::StatusOr<HloInstruction*> EmitWindowedDotGeneral(
     rhs = rhs.PadWithZero();
   }
 
-  // Check if contracting dimension sharding requires lhs/rhs resharding.
-  if (RequiresTransposeSharding(lhs.hlo()->sharding(), rhs.hlo()->sharding(),
-                                dims_mapping.contracting_dims) &&
+  // Check if contracting dimension sharding requires lhs/rhs resharding due to
+  // differing dimension shard counts or device order.
+  if (operands_sharded_at_contracting_dims &&
       rhs_sharding_transposed_to_match_lhs.has_value() &&
-      lhs_sharding_transposed_to_match_rhs.has_value()) {
+      lhs_sharding_transposed_to_match_rhs.has_value() &&
+      lhs.sharding() != *rhs_sharding_transposed_to_match_lhs) {
     if (ShapeSizeInBytes(lhs.hlo()->shape()) <
         ShapeSizeInBytes(rhs.hlo()->shape())) {
       lhs = lhs.Reshard(*rhs_sharding_transposed_to_match_lhs).PadWithZero();
