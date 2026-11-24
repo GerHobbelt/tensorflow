@@ -1954,7 +1954,6 @@ cc_library(
         ":cudnn_support_utils",
         ":dense_data_intermediate",
         ":early_exit_compilation_result",
-        ":export_hlo",
         ":flag_utils",
         ":fusion_pipeline",
         ":gpu_aot_compilation_result",
@@ -1989,6 +1988,7 @@ cc_library(
         "//xla/backends/cpu:target_machine_options",
         "//xla/backends/cpu/nanort:nanort_client",
         "//xla/backends/cpu/nanort:nanort_executable",
+        "//xla/backends/gpu:export_hlo",
         "//xla/backends/gpu/autotuner:autotuner_cache",
         "//xla/backends/gpu/codegen:cubin_custom_kernel_compiler",
         "//xla/backends/gpu/codegen:gpu_kernel_spec",
@@ -2271,7 +2271,7 @@ cc_library(
         "@tsl//tsl/platform:protobuf",
         "@tsl//tsl/profiler/lib:scoped_annotation",
         "@tsl//tsl/profiler/lib:traceme",
-    ] + xla_internal(["//xla/service/gpu/google:export_hlo"]),
+    ] + xla_internal(["//xla/backends/gpu/google:export_hlo"]),
 )
 
 xla_test(
@@ -2305,7 +2305,6 @@ xla_test(
     shard_count = 2,
     deps = [
         ":backend_configs_cc",
-        ":export_hlo",
         ":gpu_compiler",
         ":gpu_executable",
         ":metrics",
@@ -2322,6 +2321,7 @@ xla_test(
         "//xla:xla_proto_cc",
         "//xla/backends/autotuner:backends_proto_cc",
         "//xla/backends/autotuner:in_memory_store",
+        "//xla/backends/gpu:export_hlo",
         "//xla/backends/gpu:ffi",
         "//xla/backends/gpu/autotuner:autotuner_cache",
         "//xla/backends/gpu/runtime:async_thunk",
@@ -3002,6 +3002,7 @@ cc_library(
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
         "@llvm-project//llvm:ir_headers",
         "@llvm-project//mlir:IR",
     ],
@@ -4032,6 +4033,7 @@ cc_library(
         "//xla/stream_executor/sycl:sycl_platform_id",
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
         "@llvm-project//llvm:ir_headers",
     ],
 )
@@ -4097,19 +4099,6 @@ xla_cc_test(
         "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/strings:string_view",
         "@com_google_googletest//:gtest_main",
-    ],
-)
-
-cc_library(
-    name = "export_hlo",
-    hdrs = ["export_hlo.h"],
-    compatible_with = get_compatible_with_portable(),
-    deps = [
-        "//xla/hlo/ir:hlo",
-        "//xla/service:hlo_proto_cc",
-        "//xla/service:hlo_proto_util",
-        "//xla/stream_executor:device_description_proto_cc",
-        "@com_google_absl//absl/strings",
     ],
 )
 

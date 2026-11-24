@@ -2149,8 +2149,11 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
 
     flag_list->push_back(tsl::Flag(
         "xla_gpu_default_to_alg_dot_bf16_bf16_f32",
-        bool_setter_for(
-            &DebugOptions::set_xla_gpu_default_to_alg_dot_bf16_bf16_f32),
+        [debug_options](bool value) {
+          debug_options->set_xla_gpu_default_to_alg_dot_bf16_bf16_f32(value);
+          debug_options->set_xla_gpu_unsupported_explicit_bf16_default(true);
+          return true;
+        },
         debug_options->xla_gpu_default_to_alg_dot_bf16_bf16_f32(),
         "Use the dot precision algorithm `ALG_DOT_BF16_BF16_F32 by default for "
         "f32 dots."));
@@ -3284,6 +3287,12 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "get reused in further compilations; not yet cached kernels "
         "are compiled as usual and get appended to the cache file "
         "whenever possible."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_compileiq_db_path",
+        string_setter_for(&DebugOptions::set_xla_gpu_compileiq_db_path),
+        debug_options->xla_gpu_compileiq_db_path(),
+        "Path to a CompileIqDb proto file with per-kernel ptxas "
+        "advanced control files."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_per_fusion_autotune_cache_dir",
         string_setter_for(

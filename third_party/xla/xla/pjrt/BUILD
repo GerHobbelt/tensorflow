@@ -312,6 +312,7 @@ xla_cc_test(
         ":common_pjrt_client",
         ":pjrt_client",
         ":pjrt_executable",
+        ":raw_pjrt_client",
         "//xla:literal",
         "//xla:literal_util",
         "//xla:shape_util",
@@ -327,6 +328,7 @@ xla_cc_test(
         "//xla/tsl/platform:test_main",
         "@com_google_absl//absl/base",
         "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/functional:any_invocable",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_matchers",
@@ -1235,10 +1237,28 @@ xla_cc_test(
 
 cc_library(
     name = "transpose_kernels",
-    srcs = ["transpose_kernels.cc"],
+    srcs = [
+        "transpose_kernels.cc",
+        "transpose_kernels_interleave.cc",
+        "transpose_kernels_internal.h",
+    ],
     hdrs = ["transpose_kernels.h"],
     deps = [
         "@com_google_absl//absl/base:core_headers",
+        "@highway//:hwy",
+    ],
+)
+
+xla_cc_test(
+    name = "transpose_kernels_test",
+    srcs = ["transpose_kernels_test.cc"],
+    deps = [
+        ":transpose_kernels",
+        "//xla:types",
+        "//xla/hlo/testlib:test",
+        "//xla/tsl/platform:test_main",
+        "@com_google_absl//absl/numeric:int128",
+        "@com_google_absl//absl/strings:str_format",
         "@highway//:hwy",
     ],
 )
@@ -1360,7 +1380,6 @@ xla_cc_test(
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/types:span",
         "@eigen_archive//:eigen3",
-        "@highway//:hwy",
     ],
 )
 

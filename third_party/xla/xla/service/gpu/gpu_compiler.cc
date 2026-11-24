@@ -73,6 +73,7 @@ limitations under the License.
 #include "xla/backends/gpu/codegen/kernel_compiler.h"
 #include "xla/backends/gpu/codegen/triton/support.h"
 #include "xla/backends/gpu/cost_model/gpu_hlo_cost_analysis.h"
+#include "xla/backends/gpu/export_hlo.h"
 #include "xla/backends/gpu/runtime/host_execute_thunk.h"
 #include "xla/backends/gpu/runtime/runtime_intrinsics.h"
 #include "xla/backends/gpu/runtime/sequential_thunk.h"
@@ -296,7 +297,6 @@ limitations under the License.
 #include "xla/service/gpu/cudnn_support_utils.h"
 #include "xla/service/gpu/dense_data_intermediate.h"
 #include "xla/service/gpu/early_exit_compilation_result.h"
-#include "xla/service/gpu/export_hlo.h"
 #include "xla/service/gpu/flag_utils.h"
 #include "xla/service/gpu/fusion_pipeline.h"
 #include "xla/service/gpu/gpu_aot_compilation_result.h"
@@ -2592,8 +2592,9 @@ GpuCompiler::CompileSingleModule(
 
   ABSL_ASSIGN_OR_RETURN(
       BackendCompileResult result,
-      CompileTargetBinary(module_config, llvm_module, device_description,
-                          relocatable, debug_module, shard_number));
+      CompileTargetBinary(module_config, llvm_module, kernel_fingerprint,
+                          device_description, relocatable, debug_module,
+                          shard_number));
 
   bool dumping_enabled = DumpingEnabledForHloModule(
       debug_module ? debug_module->name() : "", debug_options);
