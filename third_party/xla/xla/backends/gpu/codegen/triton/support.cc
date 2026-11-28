@@ -392,14 +392,6 @@ CodegenDecision CanTritonHandleScan(
         "Only single-input, single-carry scans are supported in Triton.");
   }
 
-  int64_t rank = scan.inputs().front()->shape().dimensions().size();
-  if (scan.scan_dimension() != rank - 1) {
-    // TODO(b/469020791): Support scans over other dimensions. The tiled Triton
-    // scan computes wrong results for them.
-    return CodegenDecision::Forbid(
-        "Only scans over the last dimension are supported in Triton.");
-  }
-
   if (!IsTritonSupportedComputation(*scan.to_apply(), gpu_version)) {
     return CodegenDecision::Forbid("Unsupported scan computation by Triton.");
   }
@@ -910,19 +902,6 @@ CodegenDecision IsTritonSupportedConcatenate(
   return CodegenDecision::Allow();
 }
 
-bool IsWithinGemmFusion(const HloInstruction& instr) {
-  const HloComputation* computation = instr.parent();
-  if (computation == nullptr || !computation->IsFusionComputation()) {
-    return false;
-  }
-  const HloInstruction* fusion = computation->FusionInstruction();
-  if (fusion == nullptr) {
-    return false;
-  }
-  return IsGpuFusionKind(*fusion, kTritonGemmFusionKind) ||
-         IsGpuFusionKind(*fusion, kTritonNestedGemmFusionKind);
-}
-
 CodegenDecision IsTritonSupportedDynamicSlice(
     const HloDynamicSliceInstruction& instr) {
   for (const HloInstruction* index_operand : instr.index_operands()) {
@@ -999,14 +978,8 @@ CodegenDecision IsTritonSupportedInstructionImpl(
   }
 
   // Special handling for the kPad instruction. Right now we only support "high"
-  // padding within GEMM fusions. "Interior" and "low" padding are not
-  // supported.
+  // padding. "Interior" and "low" padding are not supported.
   if (instr.opcode() == HloOpcode::kPad) {
-    // TODO(b/568080363): Support pads outside of GEMM fusions.
-    if (!IsWithinGemmFusion(instr)) {
-      return CodegenDecision::Forbid(
-          "Pads are only supported within GEMM fusions.");
-    }
     auto pad = Cast<HloPadInstruction>(&instr);
     bool no_op = true;
     for (const auto& dim_config : pad->padding_config().dimensions()) {

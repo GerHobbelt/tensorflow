@@ -1328,11 +1328,12 @@ TEST(CustomCallThunkTest, KernelRegistryInitializeExecuteAndRecord) {
   bundle.initialize = ffi::Ffi::BindInitialize().Ctx<ffi::KernelRegistry>().To(
       [&](ffi::InitializeKernelRegistry registry) -> absl::Status {
         ABSL_ASSIGN_OR_RETURN(
-            registered_kernel,
-            registry.Register("AddI32",
-                              reinterpret_cast<const char*>(fatbin.data()),
-                              fatbin.size(), ffi::SourceFormat::kCubin,
-                              /*uses_pdl=*/false));
+            ffi::RegisterResult registered,
+            registry.Register(
+                "AddI32", reinterpret_cast<const char*>(fatbin.data()),
+                fatbin.size(), ffi::SourceFormat::kCubin,
+                /*uses_pdl=*/false, ffi::RequiredFeatures::None()));
+        registered_kernel = registered.kernel;
         return absl::OkStatus();
       });
   bundle.execute =
@@ -1348,8 +1349,7 @@ TEST(CustomCallThunkTest, KernelRegistryInitializeExecuteAndRecord) {
                                              (*result).untyped_data()};
             return registry.Launch(registered_kernel,
                                    /*launch_dims=*/{{1, 1, 1}, {1, 1, 1}},
-                                   /*shared_mem_bytes=*/0, /*uses_pdl=*/false,
-                                   args);
+                                   /*shared_mem_bytes=*/0, args);
           });
   bundle.record =
       ffi::Ffi::BindRecord()
@@ -1406,11 +1406,12 @@ TEST(CustomCallThunkTest, KernelRegistryPrepareAndExecute) {
   bundle.prepare = ffi::Ffi::BindPrepare().Ctx<ffi::KernelRegistry>().To(
       [&](ffi::PrepareKernelRegistry registry) -> absl::Status {
         ABSL_ASSIGN_OR_RETURN(
-            registered_kernel,
-            registry.Register("AddI32",
-                              reinterpret_cast<const char*>(fatbin.data()),
-                              fatbin.size(), ffi::SourceFormat::kCubin,
-                              /*uses_pdl=*/false));
+            ffi::RegisterResult registered,
+            registry.Register(
+                "AddI32", reinterpret_cast<const char*>(fatbin.data()),
+                fatbin.size(), ffi::SourceFormat::kCubin,
+                /*uses_pdl=*/false, ffi::RequiredFeatures::None()));
+        registered_kernel = registered.kernel;
         return absl::OkStatus();
       });
   bundle.execute =
@@ -1426,8 +1427,7 @@ TEST(CustomCallThunkTest, KernelRegistryPrepareAndExecute) {
                                              (*result).untyped_data()};
             return registry.Launch(registered_kernel,
                                    /*launch_dims=*/{{1, 1, 1}, {1, 1, 1}},
-                                   /*shared_mem_bytes=*/0, /*uses_pdl=*/false,
-                                   args);
+                                   /*shared_mem_bytes=*/0, args);
           });
 
   ASSERT_OK_AND_ASSIGN(
