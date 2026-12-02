@@ -135,6 +135,7 @@ def LowerTensorsPass : Pass<"xla-gpu-lower-tensors", "mlir::ModuleOp"> {
 
   let dependentDialects = [
     "mlir::LLVM::LLVMDialect",
+    "mlir::NVVM::NVVMDialect",
     "mlir::ROCDL::ROCDLDialect",
     "mlir::arith::ArithDialect",
     "mlir::complex::ComplexDialect",
@@ -257,6 +258,28 @@ def VirtualizeSubKernelPass
            "Outer horizontal kernel thread count per block.">,
     Option<"warp_size_", "warp_size", "int64_t", /*default=*/"32",
            "Hardware warp size.">,
+  ];
+}
+
+def VectorizeLoadsAndStoresPass
+    : Pass<"xla-gpu-vectorize-loads-stores", "mlir::func::FuncOp"> {
+  let summary = "Vectorizes loads and stores.";
+
+  let description = [{
+    Rewrites tensor.extract and tensor.insert ops inside loops to their vector
+    equivalents (vector.transfer_read and vector.transfer_write + vector.extract
+    and vector.insert).
+  }];
+
+  let dependentDialects = [
+    "mlir::arith::ArithDialect",
+    "mlir::vector::VectorDialect",
+  ];
+
+  let options = [
+    Option<"gpu_compute_capability_", "gpu_compute_capability", "std::string",
+           /*default=*/"",
+           "Serialized stream_executor::GpuComputeCapabilityProto.">,
   ];
 }
 

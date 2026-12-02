@@ -207,7 +207,7 @@ xla_test(
         "//xla:literal_util",
         "//xla:shape_util",
         "//xla:xla_data_proto_cc",
-        "//xla/backends/gpu:ffi",
+        "//xla/backends/gpu/ffi",
         "//xla/ffi",
         "//xla/ffi:execution_context",
         "//xla/ffi:ffi_api",
@@ -358,15 +358,6 @@ cc_library(
     tags = ["gpu"] + if_google(["avoid_dep"]),
     deps = [
         "//xla/backends/gpu/thunk_emitter:ptx_custom_kernel_emitter",
-    ],
-)
-
-cc_library(
-    name = "ir_emitter_context",
-    hdrs = ["ir_emitter_context.h"],
-    tags = if_google(["avoid_dep"]),
-    deps = [
-        "//xla/backends/gpu/thunk_emitter:thunk_emitter_context",
     ],
 )
 
