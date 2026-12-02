@@ -49,6 +49,7 @@ namespace {
 
 constexpr char kSparseSdpaName[] = "odml.sparse_sdpa_transposed";
 constexpr char kIndexerUpdateName[] = "odml.qsa_indexer_update";
+constexpr char kCacheUpdateName[] = "odml.cache_update";
 
 // Number of KV tokens processed together by the attention inner loop.
 constexpr int kTokenTile = 16;
@@ -65,6 +66,7 @@ constexpr int kMinBlocksPerChunk = 128;
 
 inline float ToFloat(float v) { return v; }
 inline float ToFloat(uint16_t v) { return fp16_ieee_to_fp32_value(v); }
+inline float ToFloat(int8_t v) { return static_cast<float>(v); }
 
 template <typename T>
 inline T FromFloat(float v);
@@ -105,6 +107,12 @@ class Fp16Converter {
   void Convert(const float* src, float* dst, int n) {
     if (n > 0) {
       std::memcpy(dst, src, static_cast<size_t>(n) * sizeof(float));
+    }
+  }
+
+  void Convert(const int8_t* src, float* dst, int n) {
+    for (int i = 0; i < n; ++i) {
+      dst[i] = static_cast<float>(src[i]);
     }
   }
 
@@ -186,6 +194,35 @@ inline float Dot(const float* a, const float* b, int n) {
 
 inline bool IsFloatType(TfLiteType type) {
   return type == kTfLiteFloat32 || type == kTfLiteFloat16;
+}
+
+// Extracts the scale of a symmetric per-tensor INT8 tensor (`scale > 0`,
+// `zero_point == 0`). Returns false if `t` is not symmetrically quantized
+// per-tensor.
+bool GetSymmetricPerTensorInt8Scale(const TfLiteTensor& t, float* out_scale) {
+  if (t.type != kTfLiteInt8 ||
+      t.quantization.type != kTfLiteAffineQuantization ||
+      t.quantization.params == nullptr) {
+    return false;
+  }
+  const auto* qp =
+      static_cast<const TfLiteAffineQuantization*>(t.quantization.params);
+  if (qp->scale == nullptr || qp->scale->size != 1) {
+    return false;
+  }
+  const float scale = qp->scale->data[0];
+  if (!std::isfinite(scale) || scale <= 0.0f) {
+    return false;
+  }
+  if (qp->zero_point != nullptr && qp->zero_point->size > 0) {
+    if (qp->zero_point->size != 1 || qp->zero_point->data[0] != 0) {
+      return false;
+    }
+  }
+  if (out_scale != nullptr) {
+    *out_scale = scale;
+  }
+  return true;
 }
 
 inline bool IsMaskType(TfLiteType type) {
@@ -538,8 +575,11 @@ class SparseSdpaKernel : public QsaDelegateKernel::Impl {
         NumDimensions(&mask) != 4) {
       return false;
     }
+    const bool kv_is_float = IsFloatType(k.type) && k.type == v.type;
+    const bool kv_is_int8 = GetSymmetricPerTensorInt8Scale(k, nullptr) &&
+                            GetSymmetricPerTensorInt8Scale(v, nullptr);
     if (!IsFloatType(q.type) || !IsFloatType(out.type) ||
-        !IsFloatType(k.type) || k.type != v.type || topk.type != kTfLiteInt32) {
+        (!kv_is_float && !kv_is_int8) || topk.type != kTfLiteInt32) {
       return false;
     }
     const int batch = SizeOfDimension(&q, 0);
@@ -595,10 +635,22 @@ class SparseSdpaKernel : public QsaDelegateKernel::Impl {
 
   TfLiteStatus Invoke(TfLiteContext* context) override {
     const TfLiteTensor& k = context->tensors[key_id_];
-    if (k.type == kTfLiteFloat16) {
-      return InvokeTyped<uint16_t>(context);
+    const TfLiteTensor& v = context->tensors[value_id_];
+    if (k.type == kTfLiteInt8) {
+      float k_scale = 1.0f;
+      float v_scale = 1.0f;
+      if (!GetSymmetricPerTensorInt8Scale(k, &k_scale) ||
+          !GetSymmetricPerTensorInt8Scale(v, &v_scale)) {
+        TF_LITE_KERNEL_LOG(context, "%s invalid int8 KV quantization",
+                           kSparseSdpaName);
+        return kTfLiteError;
+      }
+      return InvokeTyped<int8_t>(context, k_scale, v_scale);
     }
-    return InvokeTyped<float>(context);
+    if (k.type == kTfLiteFloat16) {
+      return InvokeTyped<uint16_t>(context, /*k_scale=*/1.0f, /*v_scale=*/1.0f);
+    }
+    return InvokeTyped<float>(context, /*k_scale=*/1.0f, /*v_scale=*/1.0f);
   }
 
  private:
@@ -692,9 +744,9 @@ class SparseSdpaKernel : public QsaDelegateKernel::Impl {
   }
 
   // Loads the [G, D] query block of (b, s, kv_head) into `scratch->q`,
-  // pre-multiplied by the attention scale.
+  // pre-multiplied by `query_scale` (attention scale * k_scale).
   void LoadQuery(const Geometry& g, const TfLiteTensor& q, int b, int s,
-                 int kv_head, SdpaScratch* scratch) const {
+                 int kv_head, float query_scale, SdpaScratch* scratch) const {
     float* dst = scratch->q.data();
     if (g.seq_len == 1) {
       const size_t offset =
@@ -712,7 +764,7 @@ class SparseSdpaKernel : public QsaDelegateKernel::Impl {
       }
     }
     for (int i = 0; i < g.groups * g.head_dim; ++i) {
-      dst[i] *= attr_.scale;
+      dst[i] *= query_scale;
     }
   }
 
@@ -841,23 +893,23 @@ class SparseSdpaKernel : public QsaDelegateKernel::Impl {
   }
 
   void WriteOutput(const Geometry& g, TfLiteTensor& out, int b, int s,
-                   int kv_head, const SoftmaxState& st) const {
+                   int kv_head, float v_scale, const SoftmaxState& st) const {
     for (int gi = 0; gi < g.groups; ++gi) {
       const int h = kv_head * g.groups + gi;
       const size_t offset =
           ((static_cast<size_t>(b) * g.seq_len + s) * g.num_q_heads + h) *
           g.head_dim;
-      const float inv_l = st.l[gi] > 0.0f ? 1.0f / st.l[gi] : 0.0f;
+      const float out_scale = st.l[gi] > 0.0f ? v_scale / st.l[gi] : 0.0f;
       const float* acc = st.acc + gi * g.head_dim;
       if (out.type == kTfLiteFloat16) {
         uint16_t* dst = GetTensorData<uint16_t>(&out) + offset;
         for (int d = 0; d < g.head_dim; ++d) {
-          dst[d] = fp16_ieee_from_fp32_value(acc[d] * inv_l);
+          dst[d] = fp16_ieee_from_fp32_value(acc[d] * out_scale);
         }
       } else {
         float* dst = GetTensorData<float>(&out) + offset;
         for (int d = 0; d < g.head_dim; ++d) {
-          dst[d] = acc[d] * inv_l;
+          dst[d] = acc[d] * out_scale;
         }
       }
     }
@@ -868,7 +920,8 @@ class SparseSdpaKernel : public QsaDelegateKernel::Impl {
   }
 
   template <typename KV>
-  TfLiteStatus InvokeTyped(TfLiteContext* context) {
+  TfLiteStatus InvokeTyped(TfLiteContext* context, float k_scale,
+                           float v_scale) {
     const TfLiteTensor& q = context->tensors[query_id_];
     const TfLiteTensor& k = context->tensors[key_id_];
     const TfLiteTensor& v = context->tensors[value_id_];
@@ -909,6 +962,7 @@ class SparseSdpaKernel : public QsaDelegateKernel::Impl {
       return base + (static_cast<size_t>(b) * g.num_kv_heads + h) * head_stride;
     };
 
+    const float query_scale = attr_.scale * k_scale;
     const size_t num_threads = NumThreads(threadpool_);
     const size_t num_rows = static_cast<size_t>(g.batch) * g.seq_len;
     // Scratch buffers persist across Invoke() calls and only grow.
@@ -931,11 +985,11 @@ class SparseSdpaKernel : public QsaDelegateKernel::Impl {
             BuildSegments(g, mask, topk, b, sq, &s);
             SoftmaxState st = StateView(g, s.state.data());
             for (int h = 0; h < g.num_kv_heads; ++h) {
-              LoadQuery(g, q, b, sq, h, &s);
+              LoadQuery(g, q, b, sq, h, query_scale, &s);
               ResetState(g, &st);
               Attend(g, head_ptr(k_data, b, h), head_ptr(v_data, b, h),
                      s.segments.data(), s.segments.size(), &s, &st);
-              WriteOutput(g, out, b, sq, h, st);
+              WriteOutput(g, out, b, sq, h, v_scale, st);
             }
           });
       return kTfLiteOk;
@@ -992,7 +1046,7 @@ class SparseSdpaKernel : public QsaDelegateKernel::Impl {
             SdpaScratch& s = scratch[thread];
             const int h = static_cast<int>(item / chunks);
             const size_t c = item % chunks;
-            LoadQuery(g, q, b, sq, h, &s);
+            LoadQuery(g, q, b, sq, h, query_scale, &s);
             SoftmaxState st = StateView(g, partials.data() + item * state_size);
             ResetState(g, &st);
             const size_t seg_count = chunk_offsets[c + 1] - chunk_offsets[c];
@@ -1025,7 +1079,7 @@ class SparseSdpaKernel : public QsaDelegateKernel::Impl {
             merged.m[gi] = m;
           }
         }
-        WriteOutput(g, out, b, sq, h, merged);
+        WriteOutput(g, out, b, sq, h, v_scale, merged);
       }
     }
     return kTfLiteOk;
@@ -1631,6 +1685,435 @@ class IndexerUpdateKernel : public QsaDelegateKernel::Impl {
   std::vector<std::pair<float, int32_t>> candidates_;
 };
 
+// ---------------------------------------------------------------------------
+// odml.cache_update (symmetric per-tensor INT8 KV cache)
+// ---------------------------------------------------------------------------
+
+// Extracts the scale of a symmetric per-tensor INT8 tensor (`scale > 0`,
+// `zero_point == 0`). Returns false otherwise.
+bool GetCacheInt8Scale(const TfLiteTensor& t, float* out_scale) {
+  if (t.type != kTfLiteInt8 ||
+      t.quantization.type != kTfLiteAffineQuantization ||
+      t.quantization.params == nullptr) {
+    return false;
+  }
+  const auto* qp =
+      static_cast<const TfLiteAffineQuantization*>(t.quantization.params);
+  if (qp->scale == nullptr || qp->scale->size != 1) {
+    return false;
+  }
+  const float scale = qp->scale->data[0];
+  if (!std::isfinite(scale) || scale <= 0.0f || !std::isfinite(1.0f / scale)) {
+    return false;
+  }
+  if (qp->zero_point != nullptr && qp->zero_point->size > 0) {
+    if (qp->zero_point->size != 1 || qp->zero_point->data[0] != 0) {
+      return false;
+    }
+  }
+  if (out_scale != nullptr) {
+    *out_scale = scale;
+  }
+  return true;
+}
+
+struct CacheUpdateAttributes {
+  bool is_ring_buffer = false;
+  int k_cache_ts_idx = 2;
+  int v_cache_ts_idx = 3;
+  int k_update_ts_idx = 2;
+  int v_update_ts_idx = 2;
+  int token_index_offset_param_idx = 0;
+  int active_tokens_param_idx = 1;
+  bool has_scale_k = false;
+  float scale_k = 0.0f;
+  bool has_scale_v = false;
+  float scale_v = 0.0f;
+};
+
+bool ReadCacheUpdateAttributes(TfLiteContext* context,
+                               const TfLiteStablehloCompositeParams* params,
+                               int node_index, CacheUpdateAttributes* attr) {
+  if (params->attributes == nullptr || params->attributes_size == 0) {
+    return true;
+  }
+  if (!flexbuffers::VerifyBuffer(params->attributes, params->attributes_size)) {
+    TF_LITE_KERNEL_LOG(context, "%s node #%d has malformed attributes",
+                       params->name, node_index);
+    return false;
+  }
+  const flexbuffers::Reference root =
+      flexbuffers::GetRoot(params->attributes, params->attributes_size);
+  if (!root.IsMap()) {
+    TF_LITE_KERNEL_LOG(context, "%s node #%d attributes are not a map",
+                       params->name, node_index);
+    return false;
+  }
+  const flexbuffers::Map map = root.AsMap();
+  auto read_ts_idx = [&](const char* key, int* value) {
+    const flexbuffers::Reference ref = map[key];
+    if (ref.IsNull()) {
+      return true;
+    }
+    if (!ref.IsIntOrUint()) {
+      return false;
+    }
+    const int64_t v = ref.AsInt64();
+    if (v != 2 && v != 3) {
+      return false;
+    }
+    *value = static_cast<int>(v);
+    return true;
+  };
+  auto read_nonneg_int = [&](const char* key, int* value) {
+    const flexbuffers::Reference ref = map[key];
+    if (ref.IsNull()) {
+      return true;
+    }
+    if (!ref.IsIntOrUint()) {
+      return false;
+    }
+    const int64_t v = ref.AsInt64();
+    if (v < 0 || v > 1024) {
+      return false;
+    }
+    *value = static_cast<int>(v);
+    return true;
+  };
+  auto read_optional_scale = [&](const char* key, bool* has_val, float* val) {
+    const flexbuffers::Reference ref = map[key];
+    if (ref.IsNull()) {
+      return true;
+    }
+    if (!ref.IsNumeric()) {
+      return false;
+    }
+    const float v = ref.AsFloat();
+    if (!std::isfinite(v) || v <= 0.0f || !std::isfinite(1.0f / v)) {
+      return false;
+    }
+    *has_val = true;
+    *val = v;
+    return true;
+  };
+  const flexbuffers::Reference ring_ref = map["is_ring_buffer"];
+  if (!ring_ref.IsNull()) {
+    if (ring_ref.IsBool()) {
+      attr->is_ring_buffer = ring_ref.AsBool();
+    } else if (ring_ref.IsIntOrUint()) {
+      attr->is_ring_buffer = ring_ref.AsInt64() != 0;
+    } else {
+      return false;
+    }
+  }
+  return read_ts_idx("k_cache_ts_idx", &attr->k_cache_ts_idx) &&
+         read_ts_idx("v_cache_ts_idx", &attr->v_cache_ts_idx) &&
+         read_ts_idx("k_update_ts_idx", &attr->k_update_ts_idx) &&
+         read_ts_idx("v_update_ts_idx", &attr->v_update_ts_idx) &&
+         read_nonneg_int("token_index_offset_param_idx",
+                         &attr->token_index_offset_param_idx) &&
+         read_nonneg_int("active_tokens_param_idx",
+                         &attr->active_tokens_param_idx) &&
+         read_optional_scale("scale_k", &attr->has_scale_k, &attr->scale_k) &&
+         read_optional_scale("scale_v", &attr->has_scale_v, &attr->scale_v);
+}
+
+inline int8_t QuantizeSymmetricInt8(float value, float inv_scale) {
+  if (!std::isfinite(value)) {
+    if (std::isnan(value)) {
+      return 0;
+    }
+    return value > 0.0f ? int8_t{127} : int8_t{-128};
+  }
+  const float scaled = std::clamp(value * inv_scale, -128.0f, 127.0f);
+  return static_cast<int8_t>(std::roundf(scaled));
+}
+
+template <typename SrcT>
+void WriteQuantizedCacheSlice(const SrcT* src, int8_t* dst, int num_cache_heads,
+                              int num_src_heads, int cache_size, int head_dim,
+                              int update_tokens, int cache_ts_idx,
+                              int update_ts_idx, bool is_ring_buffer,
+                              int token_offset, int active_tokens,
+                              int update_length, float inv_scale) {
+  const int effective_tokens =
+      is_ring_buffer ? std::min(update_tokens, std::max(0, update_length))
+                     : update_tokens;
+  const size_t cache_head_stride =
+      static_cast<size_t>(cache_size) * static_cast<size_t>(head_dim);
+  const size_t src_head_stride =
+      static_cast<size_t>(update_tokens) * static_cast<size_t>(head_dim);
+  for (int h = 0; h < num_cache_heads; ++h) {
+    const int src_h = h % num_src_heads;
+    const SrcT* src_head = src + static_cast<size_t>(src_h) * src_head_stride;
+    int8_t* dst_head = dst + static_cast<size_t>(h) * cache_head_stride;
+    for (int t = 0; t < effective_tokens; ++t) {
+      int64_t dst_t = static_cast<int64_t>(token_offset) + t;
+      if (is_ring_buffer) {
+        dst_t %= cache_size;
+        if (dst_t < 0) {
+          dst_t += cache_size;
+        }
+      } else {
+        if (dst_t < 0 || dst_t >= cache_size || dst_t >= active_tokens) {
+          continue;
+        }
+      }
+      if (cache_ts_idx == 2 && update_ts_idx == 2) {
+        const SrcT* s = src_head + static_cast<size_t>(t) * head_dim;
+        int8_t* d = dst_head + static_cast<size_t>(dst_t) * head_dim;
+        for (int i = 0; i < head_dim; ++i) {
+          d[i] = QuantizeSymmetricInt8(ToFloat(s[i]), inv_scale);
+        }
+      } else if (cache_ts_idx == 3 && update_ts_idx == 2) {
+        const SrcT* s = src_head + static_cast<size_t>(t) * head_dim;
+        for (int i = 0; i < head_dim; ++i) {
+          dst_head[static_cast<size_t>(i) * cache_size + dst_t] =
+              QuantizeSymmetricInt8(ToFloat(s[i]), inv_scale);
+        }
+      } else if (cache_ts_idx == 2 && update_ts_idx == 3) {
+        int8_t* d = dst_head + static_cast<size_t>(dst_t) * head_dim;
+        for (int i = 0; i < head_dim; ++i) {
+          d[i] = QuantizeSymmetricInt8(
+              ToFloat(src_head[static_cast<size_t>(i) * update_tokens + t]),
+              inv_scale);
+        }
+      } else {
+        for (int i = 0; i < head_dim; ++i) {
+          dst_head[static_cast<size_t>(i) * cache_size + dst_t] =
+              QuantizeSymmetricInt8(
+                  ToFloat(src_head[static_cast<size_t>(i) * update_tokens + t]),
+                  inv_scale);
+        }
+      }
+    }
+  }
+}
+
+class CacheUpdateKernel : public QsaDelegateKernel::Impl {
+ public:
+  static constexpr int kMinInputs = 5;
+  static constexpr int kNumOutputs = 2;
+
+  static bool ValidateShapesAndTypes(const TfLiteContext* context,
+                                     const int* inputs, int num_inputs,
+                                     const int* outputs, int num_outputs,
+                                     const CacheUpdateAttributes& attr) {
+    if (inputs == nullptr || outputs == nullptr || num_inputs < kMinInputs ||
+        num_outputs != kNumOutputs) {
+      return false;
+    }
+    for (int i = 0; i < kMinInputs; ++i) {
+      if (!IsValidTensor(context, inputs[i])) {
+        return false;
+      }
+    }
+    for (int i = 0; i < kNumOutputs; ++i) {
+      if (!IsOutputIdInRange(context, outputs[i])) {
+        return false;
+      }
+    }
+    const TfLiteTensor& src_k = context->tensors[inputs[0]];
+    const TfLiteTensor& src_v = context->tensors[inputs[1]];
+    const TfLiteTensor& params = context->tensors[inputs[2]];
+    const TfLiteTensor& cache_k = context->tensors[inputs[3]];
+    const TfLiteTensor& cache_v = context->tensors[inputs[4]];
+    const TfLiteTensor& out_k = context->tensors[outputs[0]];
+    const TfLiteTensor& out_v = context->tensors[outputs[1]];
+
+    if (!IsFloatType(src_k.type) || !IsFloatType(src_v.type)) {
+      return false;
+    }
+    if (params.type != kTfLiteInt32) {
+      return false;
+    }
+    const int min_params = std::max(attr.is_ring_buffer ? 4 : 0,
+                                    std::max(attr.token_index_offset_param_idx,
+                                             attr.active_tokens_param_idx) +
+                                        1);
+    if (NumElements(&params) < min_params) {
+      return false;
+    }
+    // Only delegate symmetric per-tensor INT8 KV caches; leave float
+    // `odml.cache_update` to the existing decomposition path.
+    float cache_k_scale = 0.0f;
+    float cache_v_scale = 0.0f;
+    float out_k_scale = 0.0f;
+    float out_v_scale = 0.0f;
+    if (!GetCacheInt8Scale(cache_k, &cache_k_scale) ||
+        !GetCacheInt8Scale(cache_v, &cache_v_scale) ||
+        !GetCacheInt8Scale(out_k, &out_k_scale) ||
+        !GetCacheInt8Scale(out_v, &out_v_scale)) {
+      return false;
+    }
+    if (cache_k_scale != out_k_scale || cache_v_scale != out_v_scale) {
+      return false;
+    }
+    if ((attr.has_scale_k && attr.scale_k != cache_k_scale) ||
+        (attr.has_scale_v && attr.scale_v != cache_v_scale)) {
+      return false;
+    }
+    if (NumDimensions(&src_k) != 4 || NumDimensions(&src_v) != 4 ||
+        NumDimensions(&cache_k) != 4 || NumDimensions(&cache_v) != 4) {
+      return false;
+    }
+    const int k_cache_heads =
+        SizeOfDimension(&cache_k, 0) * SizeOfDimension(&cache_k, 1);
+    const int v_cache_heads =
+        SizeOfDimension(&cache_v, 0) * SizeOfDimension(&cache_v, 1);
+    const int k_src_heads =
+        SizeOfDimension(&src_k, 0) * SizeOfDimension(&src_k, 1);
+    const int v_src_heads =
+        SizeOfDimension(&src_v, 0) * SizeOfDimension(&src_v, 1);
+    if ((k_src_heads != 1 && k_src_heads != k_cache_heads) ||
+        (v_src_heads != 1 && v_src_heads != v_cache_heads)) {
+      return false;
+    }
+    const int k_cache_head_dim =
+        SizeOfDimension(&cache_k, 5 - attr.k_cache_ts_idx);
+    const int v_cache_head_dim =
+        SizeOfDimension(&cache_v, 5 - attr.v_cache_ts_idx);
+    const int k_src_head_dim =
+        SizeOfDimension(&src_k, 5 - attr.k_update_ts_idx);
+    const int v_src_head_dim =
+        SizeOfDimension(&src_v, 5 - attr.v_update_ts_idx);
+    if (k_src_head_dim != k_cache_head_dim ||
+        v_src_head_dim != v_cache_head_dim) {
+      return false;
+    }
+    return true;
+  }
+
+  static TfLiteStatus IsSupported(TfLiteContext* context,
+                                  const TfLiteNode* node,
+                                  const TfLiteStablehloCompositeParams* params,
+                                  int node_index) {
+    CacheUpdateAttributes attr;
+    if (!ReadCacheUpdateAttributes(context, params, node_index, &attr)) {
+      return kTfLiteError;
+    }
+    return ValidateShapesAndTypes(context, node->inputs->data,
+                                  node->inputs->size, node->outputs->data,
+                                  node->outputs->size, attr)
+               ? kTfLiteOk
+               : kTfLiteError;
+  }
+
+  static std::unique_ptr<Impl> Create(
+      TfLiteContext* context, const TfLiteNode* node,
+      const TfLiteStablehloCompositeParams* params, int node_index) {
+    CacheUpdateAttributes attr;
+    if (!ReadCacheUpdateAttributes(context, params, node_index, &attr) ||
+        !ValidateShapesAndTypes(context, node->inputs->data, node->inputs->size,
+                                node->outputs->data, node->outputs->size,
+                                attr)) {
+      return nullptr;
+    }
+    return std::unique_ptr<Impl>(new CacheUpdateKernel(node, attr));
+  }
+
+  TfLiteStatus Prepare(TfLiteContext* context) override {
+    if (!ValidateShapesAndTypes(context, inputs_, kMinInputs, outputs_,
+                                kNumOutputs, attr_)) {
+      return kTfLiteError;
+    }
+    const TfLiteTensor& cache_k = context->tensors[inputs_[3]];
+    const TfLiteTensor& cache_v = context->tensors[inputs_[4]];
+    if (ResizeIfNeeded(context, outputs_[0],
+                       TfLiteIntArrayCopy(cache_k.dims)) != kTfLiteOk) {
+      return kTfLiteError;
+    }
+    return ResizeIfNeeded(context, outputs_[1],
+                          TfLiteIntArrayCopy(cache_v.dims));
+  }
+
+  TfLiteStatus Invoke(TfLiteContext* context) override {
+    const TfLiteTensor& src_k = context->tensors[inputs_[0]];
+    const TfLiteTensor& src_v = context->tensors[inputs_[1]];
+    const TfLiteTensor& params = context->tensors[inputs_[2]];
+    const TfLiteTensor& cache_k = context->tensors[inputs_[3]];
+    const TfLiteTensor& cache_v = context->tensors[inputs_[4]];
+    TfLiteTensor& out_k = context->tensors[outputs_[0]];
+    TfLiteTensor& out_v = context->tensors[outputs_[1]];
+
+    if (src_k.data.raw_const == nullptr || src_v.data.raw_const == nullptr ||
+        params.data.raw_const == nullptr || cache_k.data.raw_const == nullptr ||
+        cache_v.data.raw_const == nullptr || out_k.data.raw == nullptr ||
+        out_v.data.raw == nullptr) {
+      return kTfLiteError;
+    }
+    if (out_k.bytes != cache_k.bytes || out_v.bytes != cache_v.bytes) {
+      return kTfLiteError;
+    }
+
+    float k_scale = 1.0f;
+    float v_scale = 1.0f;
+    if (!GetCacheInt8Scale(out_k, &k_scale) ||
+        !GetCacheInt8Scale(out_v, &v_scale)) {
+      return kTfLiteError;
+    }
+
+    if (out_k.data.raw != cache_k.data.raw && cache_k.bytes > 0) {
+      std::memcpy(out_k.data.raw, cache_k.data.raw, cache_k.bytes);
+    }
+    if (out_v.data.raw != cache_v.data.raw && cache_v.bytes > 0) {
+      std::memcpy(out_v.data.raw, cache_v.data.raw, cache_v.bytes);
+    }
+
+    const int32_t* param_data = GetTensorData<int32_t>(&params);
+    const int token_offset = param_data[attr_.token_index_offset_param_idx];
+    const int active_tokens = param_data[attr_.active_tokens_param_idx];
+    const int update_length = attr_.is_ring_buffer ? param_data[3] : 0;
+
+    auto dispatch = [&](const TfLiteTensor& src, const TfLiteTensor& cache,
+                        TfLiteTensor& out, int cache_ts_idx, int update_ts_idx,
+                        float scale) {
+      const int cache_heads =
+          SizeOfDimension(&cache, 0) * SizeOfDimension(&cache, 1);
+      const int src_heads = SizeOfDimension(&src, 0) * SizeOfDimension(&src, 1);
+      const int cache_size = SizeOfDimension(&cache, cache_ts_idx);
+      const int head_dim = SizeOfDimension(&cache, 5 - cache_ts_idx);
+      const int update_tokens = SizeOfDimension(&src, update_ts_idx);
+      const float inv_scale = 1.0f / scale;
+      int8_t* dst = GetTensorData<int8_t>(&out);
+      if (src.type == kTfLiteFloat32) {
+        WriteQuantizedCacheSlice(GetTensorData<float>(&src), dst, cache_heads,
+                                 src_heads, cache_size, head_dim, update_tokens,
+                                 cache_ts_idx, update_ts_idx,
+                                 attr_.is_ring_buffer, token_offset,
+                                 active_tokens, update_length, inv_scale);
+      } else {
+        WriteQuantizedCacheSlice(GetTensorData<uint16_t>(&src), dst,
+                                 cache_heads, src_heads, cache_size, head_dim,
+                                 update_tokens, cache_ts_idx, update_ts_idx,
+                                 attr_.is_ring_buffer, token_offset,
+                                 active_tokens, update_length, inv_scale);
+      }
+    };
+
+    dispatch(src_k, cache_k, out_k, attr_.k_cache_ts_idx, attr_.k_update_ts_idx,
+             k_scale);
+    dispatch(src_v, cache_v, out_v, attr_.v_cache_ts_idx, attr_.v_update_ts_idx,
+             v_scale);
+    return kTfLiteOk;
+  }
+
+ private:
+  CacheUpdateKernel(const TfLiteNode* node, const CacheUpdateAttributes& attr)
+      : attr_(attr) {
+    for (int i = 0; i < kMinInputs; ++i) {
+      inputs_[i] = node->inputs->data[i];
+    }
+    for (int i = 0; i < kNumOutputs; ++i) {
+      outputs_[i] = node->outputs->data[i];
+    }
+  }
+
+  CacheUpdateAttributes attr_;
+  int inputs_[kMinInputs];
+  int outputs_[kNumOutputs];
+};
+
 }  // namespace
 
 QsaDelegateKernel::QsaDelegateKernel(std::unique_ptr<Impl> impl)
@@ -1644,7 +2127,8 @@ bool QsaDelegateKernel::IsQsaNode(const TfLiteRegistration* registration,
       GetCompositeParams(registration, node);
   return params != nullptr &&
          (std::strcmp(params->name, kSparseSdpaName) == 0 ||
-          std::strcmp(params->name, kIndexerUpdateName) == 0);
+          std::strcmp(params->name, kIndexerUpdateName) == 0 ||
+          std::strcmp(params->name, kCacheUpdateName) == 0);
 }
 
 TfLiteStatus QsaDelegateKernel::IsSupported(
@@ -1664,6 +2148,9 @@ TfLiteStatus QsaDelegateKernel::IsSupported(
   }
   if (std::strcmp(params->name, kIndexerUpdateName) == 0) {
     return IndexerUpdateKernel::IsSupported(context, node, params, node_index);
+  }
+  if (std::strcmp(params->name, kCacheUpdateName) == 0) {
+    return CacheUpdateKernel::IsSupported(context, node, params, node_index);
   }
   return kTfLiteError;
 }
@@ -1700,6 +2187,9 @@ std::unique_ptr<QsaDelegateKernel> QsaDelegateKernel::Create(
   } else if (std::strcmp(composite_params->name, kIndexerUpdateName) == 0) {
     impl = IndexerUpdateKernel::Create(context, node, composite_params,
                                        node_index, threadpool);
+  } else if (std::strcmp(composite_params->name, kCacheUpdateName) == 0) {
+    impl =
+        CacheUpdateKernel::Create(context, node, composite_params, node_index);
   }
   if (impl == nullptr) {
     return nullptr;
