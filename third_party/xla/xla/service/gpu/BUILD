@@ -806,29 +806,6 @@ cc_library(
 )
 
 cc_library(
-    name = "pre_scheduling_copy_insertion_pipeline",
-    srcs = ["pre_scheduling_copy_insertion_pipeline.cc"],
-    hdrs = ["pre_scheduling_copy_insertion_pipeline.h"],
-    deps = [
-        "//xla/backends/gpu/hlo/analysis:alias_info",
-        "//xla/backends/gpu/hlo/transforms:alias_passthrough_params",
-        "//xla/backends/gpu/hlo/transforms:constant_fill_copy_rewriter",
-        "//xla/backends/gpu/hlo/transforms:copy_fusion",
-        "//xla/backends/gpu/hlo/transforms:sanitize_constant_names",
-        "//xla/hlo/ir:hlo",
-        "//xla/hlo/pass:hlo_pass_pipeline",
-        "//xla/hlo/transforms:copy_insertion",
-        "//xla/hlo/transforms:layout_assignment",
-        "//xla/hlo/transforms:loop_schedule_linearizer",
-        "//xla/hlo/transforms/simplifiers:hlo_dce",
-        "//xla/service:cpu_gpu_shape_verifier",
-        "//xla/service:hlo_module_config",
-        "//xla/service:hlo_verifier",
-        "//xla/stream_executor:device_description",
-    ],
-)
-
-cc_library(
     name = "gpu_pipeline",
     srcs = ["gpu_pipeline.cc"],
     hdrs = ["gpu_pipeline.h"],
@@ -1081,7 +1058,7 @@ xla_test(
         ":gpu_executable_proto_cc",
         "//xla:xla_proto_cc",
         "//xla/backends/core/autotuner:in_memory_store",
-        "//xla/backends/gpu/autotuner:autotuner_cache",
+        "//xla/backends/gpu/core/autotuner:autotuner_cache",
         "//xla/backends/gpu/target_config",
         "//xla/hlo/ir:hlo",
         "//xla/service:compiled_module",
@@ -1492,7 +1469,7 @@ xla_test(
         "//xla:literal",
         "//xla:xla_proto_cc",
         "//xla/backends/core/autotuner:backends_proto_cc",
-        "//xla/backends/gpu/autotuner:autotuner_cache",
+        "//xla/backends/gpu/core/autotuner:autotuner_cache",
         "//xla/backends/gpu/tests:hlo_pjrt_gpu_test_base",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/testlib:filecheck",
